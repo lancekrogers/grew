@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      BLOOD_VERSION: "0.0.22"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood and just
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          brew install just
+      - run: just test
+      - run: just check
+      - run: just build
+      - name: Measure a real folder
+        env:
+          GREW_DB: ${{ runner.temp }}/grew.db
+        run: |
+          mkdir "$RUNNER_TEMP/work"
+          bin/grew snap "$RUNNER_TEMP/work"
+          dd if=/dev/urandom of="$RUNNER_TEMP/work/new.bin" bs=1m count=20
+          bin/grew snap "$RUNNER_TEMP/work"
+          bin/grew diff | tee "$RUNNER_TEMP/out"
+          grep -q 'new.bin  (new)' "$RUNNER_TEMP/out"

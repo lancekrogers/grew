@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 510 220" role="img" aria-label="grew">
+  <title>grew</title>
+  <g fill="none" stroke="#e5383b" stroke-width="22" stroke-linejoin="bevel">
+    <circle cx="61" cy="110" r="40"/>
+    <path d="M101 59v106a40 40 0 0 1-76 17"/>
+    <path d="M153 59v102M153 112a42 42 0 0 1 42-42h14"/>
+    <path stroke-linejoin="miter" d="M225 110h80a40 40 0 1 0-13 30"/>
+    <path d="M337 59l29 97 28-92 28 92 66-186"/>
+  </g>
+</svg>

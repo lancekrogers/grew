@@ -20,4 +20,5 @@ check:
 
 # Build and copy grew to ~/.local/bin
 install: build
+    mkdir -p ~/.local/bin
     install -m 755 bin/grew ~/.local/bin/grew
