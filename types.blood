@@ -1,0 +1,35 @@
+namespace grew
+
+/// Directories and files below this size are counted in their parent but not stored on their own.
+pub const KEEP_BYTES: u64 = 1_048_576
+
+/// One stored path. `path` is relative to the snapshot root, which is itself `""`.
+@derive(Eq, Show)
+pub struct Entry {
+    pub path: str
+    pub is_dir: bool
+    pub bytes: u64
+}
+
+pub struct Scan {
+    pub entries: Vec<Entry>
+    pub total: u64
+    pub files: u64
+    pub dirs: u64
+    pub unreadable: u64
+}
+
+pub fn child_path(parent: str, name: str) -> str {
+    if parent.is_empty() { name.clone() } else { "$parent/$name" }
+}
+
+/// The directory holding `path`, or `None` for the root.
+pub fn parent_path(path: str) -> Option<str> {
+    if path.is_empty() { return .None }
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return .Some(path[0..i].clone()) }
+    }
+    .Some("")
+}

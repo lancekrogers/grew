@@ -1,0 +1,28 @@
+namespace grew
+
+fn scan_of(total: u64) -> Scan {
+    Scan { entries: [Entry { path: "", is_dir: true, bytes: total }, Entry { path: "it's/ü.bin", is_dir: false, bytes: total }], total, files: 1, dirs: 2, unreadable: 0 }
+}
+
+test "a saved snapshot reads back" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let id = save("/r", 5, scan_of(2_000_000))?
+        let got = entries(id)?
+        assert got.len() == 2
+        assert got == scan_of(2_000_000).entries
+        assert snaps()?[0].total == 2_000_000
+    }
+}
+
+test "previous skips other roots" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let a = save("/r", 1, scan_of(1))?
+        let _ = save("/other", 2, scan_of(2))?
+        let c = save("/r", 3, scan_of(3))?
+        assert previous("/r", c)? is .Some(s) && s.id == a
+        assert previous("/r", a)?.is_none()
+        assert find_snap(99)?.is_none()
+    }
+}

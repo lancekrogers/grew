@@ -1,0 +1,125 @@
+namespace grew
+
+const BUF_BYTES: u64 = 65_536
+const MOUNT_POINT: u32 = 1
+/// An iCloud directory whose contents are not on this disk. Listing one would download it.
+const DATALESS: u32 = 0x4000_0000
+
+pub struct Job { id: u32, parent: u32, name: str, path: str, own: u64 }
+
+pub struct DirRec { id: u32, parent: u32, name: str, own: u64 }
+
+pub struct FileRec { dir: u32, name: str, bytes: u64 }
+
+/// A file with more than one name. Its bytes must be counted once.
+pub struct LinkRec { dev: u64, ino: u64, dir: u32, name: str, bytes: u64 }
+
+pub struct Part {
+    dirs: Vec<DirRec>
+    big: Vec<FileRec>
+    links: Vec<LinkRec>
+    files: u64
+    unreadable: u64
+}
+
+pub fn Part.new() -> Part { Part { dirs: [], big: [], links: [], files: 0, unreadable: 0 } }
+
+/// Lists one directory: files go to `part`, subdirectories to `todo`. Stays on device `dev`.
+priv fn read_dir(job: Job, dev: u64, next_id: std.sync.Atomic<u32>, mut buf: std.bytes.Bytes, mut part: Part, mut todo: Vec<Job>)
+    needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno }
+{
+    let fd = std.os.DirFd.open_dir_nofollow(job.path)?
+    defer std.os.DirFd.close_quiet(move fd)
+    let own = job.own
+    // Recorded on every exit, so a directory that fails half way keeps what was read.
+    defer part.dirs.push(DirRec { id: job.id, parent: job.parent, name: job.name.clone(), own })
+    loop {
+        let n = walk.bulk_read_dir_chunk(fd, .Identity, mut buf, BUF_BYTES)?
+        if n <= 0 { return }
+        let raw = buf.view_of()
+        let at: u64 = 0
+        for _ in 0..n.to_u64() {
+            match walk.bulk_decode_rec(raw, at, dev) {
+                .Truncated => fail std.os.Errno { code: std.os.EIO }
+                .DotSkip { rec_end } => at = rec_end
+                .Malformed { rec_end } => { part.unreadable += 1; at = rec_end }
+                .Entry { rec_end, noff, raw_len, entry_err, objtype, dev: edev, ino, nlink, st_fl, mnt_status, dsize, .. } => {
+                    at = rec_end
+                    if entry_err != 0 { part.unreadable += 1; continue }
+                    let name = std.text.from_utf8_lossy(raw[noff..noff + raw_len])
+                    if walk.darwin_objtype_kind(objtype) is .Dir {
+                        if edev != dev || mnt_status & MOUNT_POINT != 0 || st_fl & DATALESS != 0 { continue }
+                        let path = if job.path == "/" { "/$name" } else { "${job.path}/$name" }
+                        todo.push(Job { id: next_id.fetch_add(1, .Relaxed), parent: job.id, name, path, own: dsize })
+                        continue
+                    }
+                    part.files += 1
+                    if nlink > 1 {
+                        part.links.push(LinkRec { dev: edev, ino, dir: job.id, name, bytes: dsize })
+                        continue
+                    }
+                    own += dsize
+                    if dsize >= KEEP_BYTES { part.big.push(FileRec { dir: job.id, name, bytes: dsize }) }
+                }
+            }
+        }
+    }
+}
+
+struct Queue { jobs: Vec<Job> }
+
+/// Hands half of a busy worker's directories to the idle ones.
+priv fn share(q: std.sync.Mutex<Queue>, mut todo: Vec<Job>) {
+    let half = todo.len() / 2
+    q.with { mut s =>
+        for _ in 0..half { if (try todo.pop()).ok() is .Some(j) { s.jobs.push(j) } }
+    }
+}
+
+priv fn work(q: std.sync.Mutex<Queue>, waiting: std.sync.Atomic<u64>, pending: std.sync.Atomic<u64>, next_id: std.sync.Atomic<u32>, dev: u64) -> Part
+    needs { std.os.Libc, walk.DarwinBulkSys, std.sys.Clock }
+{
+    let part = Part.new()
+    let buf = std.bytes.Bytes.zeroed(BUF_BYTES)
+    let todo: Vec<Job> = []
+    loop {
+        if todo.is_empty() {
+            q.with { mut s =>
+                let take = if s.jobs.len() > 8 { 8 } else { s.jobs.len() }
+                for _ in 0..take { if (try s.jobs.pop()).ok() is .Some(j) { todo.push(j) } }
+            }
+        }
+        let .Some(job) = (try todo.pop()).ok() else {
+            if pending.load(.Acquire) == 0 { return part }
+            let _ = waiting.fetch_add(1, .Relaxed)
+            std.time.sleep(std.time.nanos(200_000))
+            let _ = waiting.fetch_sub(1, .Relaxed)
+            continue
+        }
+        let had = todo.len()
+        try { read_dir(job, dev, next_id, mut buf, mut part, mut todo)? } catch {
+            std.os.Errno { .. } => part.unreadable += 1
+        }
+        // Count the new children before retiring their parent, so `pending` never dips to 0 early.
+        let _ = pending.fetch_add(todo.len() - had, .AcqRel)
+        let _ = pending.fetch_sub(1, .AcqRel)
+        if todo.len() < 2 || waiting.load(.Relaxed) == 0 { continue }
+        share(q, mut todo)
+    }
+}
+
+/// Measures everything under `root` that is on the same volume.
+pub fn scan(root: str) -> Scan needs { std.os.Libc, walk.DarwinBulkSys, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno } {
+    let probe = std.os.DirFd.open_dir_nofollow(root)?
+    let dev = walk.dir_dev(probe)
+    std.os.DirFd.close_quiet(move probe)
+    let .Some(d) = dev else { fail std.os.Errno { code: std.os.EIO } }
+    let q = std.sync.Mutex.new(Queue { jobs: [Job { id: 0, parent: 0, name: "", path: root.clone(), own: 0 }] })
+    let waiting = std.sync.Atomic.new<u64>(0)
+    let pending = std.sync.Atomic.new<u64>(1)
+    let next_id = std.sync.Atomic.new<u32>(1)
+    let width = std.tasks.Tasks.width()
+    let parts = std.tasks.run_workers(if width > 8 { 8 } else { width }) { _ => work(q, waiting, pending, next_id, d) }
+    let _ = std.sync.Mutex.into_inner(move q)
+    gather(parts, next_id.load(.Relaxed).to_u64())
+}

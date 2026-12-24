@@ -1,0 +1,41 @@
+namespace grew
+
+const MIB: u64 = 1_048_576
+
+fn part(dirs: Vec<DirRec>, links: Vec<LinkRec>) -> Part {
+    let p = Part.new()
+    for d in dirs { p.dirs.push(DirRec { id: d.id, parent: d.parent, name: d.name.clone(), own: d.own }) }
+    for l in links { p.links.push(LinkRec { dev: l.dev, ino: l.ino, dir: l.dir, name: l.name.clone(), bytes: l.bytes }) }
+    p
+}
+
+fn bytes_at(s: Scan, path: str) -> u64 {
+    for e in s.entries { if e.path == path { return e.bytes } }
+    0
+}
+
+fn dirs() -> Vec<DirRec> {
+    [
+        DirRec { id: 0, parent: 0, name: "", own: 0 },
+        DirRec { id: 1, parent: 0, name: "a", own: 0 },
+        DirRec { id: 2, parent: 0, name: "b", own: 3 * MIB },
+        DirRec { id: 3, parent: 2, name: "c", own: 2 * MIB },
+    ]
+}
+
+test "directories add up to the root" {
+    let s = gather([part(dirs(), [])], 4)
+    assert s.total == 5 * MIB
+    assert bytes_at(s, "b") == 5 * MIB
+    assert bytes_at(s, "b/c") == 2 * MIB
+    assert bytes_at(s, "a") == 0
+}
+
+test "a file with two names counts once, whichever worker saw it first" {
+    let in_a = LinkRec { dev: 1, ino: 9, dir: 1, name: "f", bytes: 4 * MIB }
+    let in_c = LinkRec { dev: 1, ino: 9, dir: 3, name: "f", bytes: 4 * MIB }
+    let one = gather([part(dirs(), [in_a.clone()]), part([], [in_c.clone()])], 4)
+    let two = gather([part([], [in_c]), part(dirs(), [in_a])], 4)
+    assert one.total == 9 * MIB && two.total == 9 * MIB
+    assert bytes_at(one, "a") == 4 * MIB && bytes_at(two, "a") == 4 * MIB
+}

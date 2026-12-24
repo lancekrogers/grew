@@ -1,0 +1,122 @@
+namespace grew
+
+const MB: u64 = 1_000_000
+
+fn dir(path: str, mb: u64) -> Entry { Entry { path: path.clone(), is_dir: true, bytes: mb * MB } }
+
+fn sum(rows: Vec<Row>) -> i64 {
+    let t: i64 = 0
+    for r in rows { t += r.delta }
+    t
+}
+
+fn has(rows: Vec<Row>, path: str, status: Status, delta_mb: i64) -> bool {
+    for r in rows {
+        if r.path == path && r.status == status && r.delta == delta_mb * 1_000_000 { return true }
+    }
+    false
+}
+
+test "growth is charged to the deepest path, not to every parent" {
+    let rows = compare(
+        [dir("", 100), dir("a", 90), dir("a/b", 80)],
+        [dir("", 150), dir("a", 140), dir("a/b", 130)],
+        10 * MB,
+    )
+    assert rows.len() == 1
+    assert has(rows, "a/b", .Changed, 50)
+}
+
+test "a parent only reports what its children do not explain" {
+    let rows = compare(
+        [dir("", 100), dir("a", 90), dir("a/b", 80)],
+        [dir("", 170), dir("a", 160), dir("a/b", 130)],
+        10 * MB,
+    )
+    assert has(rows, "a/b", .Changed, 50)
+    assert has(rows, "a", .Changed, 20)
+    assert sum(rows) == 70_000_000
+}
+
+test "a new directory is one row" {
+    let rows = compare(
+        [dir("", 100)],
+        [dir("", 160), dir("n", 60), dir("n/x", 40), dir("n/y", 20)],
+        10 * MB,
+    )
+    assert rows.len() == 1
+    assert has(rows, "n", .New, 60)
+}
+
+test "a vanished directory is one row with nothing left" {
+    let rows = compare(
+        [dir("", 160), dir("n", 60), dir("n/x", 60)],
+        [dir("", 100)],
+        10 * MB,
+    )
+    assert rows.len() == 1
+    assert has(rows, "n", .Gone, -60)
+    assert rows[0].now == 0
+}
+
+test "opposite changes under one parent both show" {
+    let rows = compare(
+        [dir("", 100), dir("p", 100), dir("p/a", 50), dir("p/b", 50)],
+        [dir("", 100), dir("p", 100), dir("p/a", 90), dir("p/b", 10)],
+        10 * MB,
+    )
+    assert rows.len() == 2
+    assert has(rows, "p/a", .Changed, 40)
+    assert has(rows, "p/b", .Changed, -40)
+}
+
+test "small changes add up in the rest row" {
+    let rows = compare(
+        [dir("", 100), dir("a", 50), dir("b", 50)],
+        [dir("", 108), dir("a", 54), dir("b", 54)],
+        10 * MB,
+    )
+    assert rows.len() == 1
+    assert has(rows, "", .Rest, 8)
+}
+
+test "many small changes surface at the parent they share" {
+    let rows = compare(
+        [dir("", 100), dir("p", 80), dir("p/a", 40), dir("p/b", 40)],
+        [dir("", 112), dir("p", 92), dir("p/a", 46), dir("p/b", 46)],
+        10 * MB,
+    )
+    assert rows.len() == 1
+    assert has(rows, "p", .Changed, 12)
+}
+
+test "nothing changed" {
+    assert compare([dir("", 100), dir("a", 50)], [dir("", 100), dir("a", 50)], 10 * MB).is_empty()
+}
+
+/// A random two-level tree: `sizes` become leaves, and every parent is the sum of its children.
+fn tree(mut t: std.Tape) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let total: u64 = 0
+    for d in 0..4 {
+        let sub: u64 = 0
+        for f in 0..4 {
+            let n = t.pick(40) * MB
+            if n == 0 { continue }
+            sub += n
+            out.push(Entry { path: "d$d/f$f", is_dir: true, bytes: n })
+        }
+        if sub == 0 { continue }
+        total += sub
+        out.push(Entry { path: "d$d", is_dir: true, bytes: sub })
+    }
+    out.push(Entry { path: "", is_dir: true, bytes: total })
+    out
+}
+
+test "rows always add up to the change in the total" (seed: u64, mut t: std.Tape) {
+    let a = tree(mut t)
+    let b = tree(mut t)
+    let rows = compare(a, b, 10 * MB)
+    assert sum(rows) == b[b.len() - 1].bytes.to_i64() - a[a.len() - 1].bytes.to_i64()
+}

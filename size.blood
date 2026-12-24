@@ -1,0 +1,41 @@
+namespace grew
+
+/// Decimal units, matching what Finder shows.
+pub fn show_size(n: u64) -> str {
+    if n >= 1_000_000_000_000 { return "${tenths(n, 1_000_000_000_000)} TB" }
+    if n >= 1_000_000_000 { return "${tenths(n, 1_000_000_000)} GB" }
+    if n >= 1_000_000 { return "${tenths(n, 1_000_000)} MB" }
+    "${n / 1000} KB"
+}
+
+pub fn show_delta(n: i64) -> str {
+    if n < 0 { "-${show_size((-n).to_u64())}" } else { "+${show_size(n.to_u64())}" }
+}
+
+priv fn tenths(n: u64, unit: u64) -> str {
+    let t = n / (unit / 10)
+    "${t / 10}.${t % 10}"
+}
+
+pub fn pad_left(s: str, width: u64) -> str {
+    let out = ""
+    let i = s.len()
+    while i < width { out.push(" "); i += 1 }
+    out.push(s)
+    out
+}
+
+/// Reads `500K`, `50M`, `1.5G` or a plain byte count.
+pub fn parse_size(text: str) -> u64 fails { std.Malformed } {
+    let s = text.trim()
+    if s.is_empty() { fail std.Malformed { at: 0 } }
+    let last = s.byte(s.len() - 1)
+    let unit: u64 = if last == 'K' || last == 'k' { 1000 }
+        else if last == 'M' || last == 'm' { 1_000_000 }
+        else if last == 'G' || last == 'g' { 1_000_000_000 }
+        else { 1 }
+    let digits = if unit == 1 { s.clone() } else { s[0..s.len() - 1].clone() }
+    let n = std.num.parse_f64(digits)?
+    if n < 0.0 || n * unit.to_f64() > 9.0e18 { fail std.Malformed { at: 0 } }
+    (n * unit.to_f64()).to_u64()
+}

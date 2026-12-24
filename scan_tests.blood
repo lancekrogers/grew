@@ -1,0 +1,28 @@
+namespace grew
+
+fn bytes_of(s: Scan, path: str) -> u64 {
+    for e in s.entries { if e.path == path { return e.bytes } }
+    0
+}
+
+test "measures real folders" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("grew")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all(t.join("deep/er"))?
+        std.sys.Fs.write(t.join("deep/er/big"), Vec.filled(3_000_000, 7))?
+        std.sys.Fs.write(t.join("small"), Vec.filled(10, 7))?
+        let s = scan(t.path())?
+        assert s.files == 2 && s.dirs == 3 && s.unreadable == 0
+        assert bytes_of(s, "deep/er/big") >= 3_000_000
+        assert bytes_of(s, "deep") == bytes_of(s, "deep/er/big")
+        assert bytes_of(s, "small") == 0
+        assert s.total > bytes_of(s, "deep")
+    }
+}
+
+test "a missing folder fails" {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks } {
+        assert (try scan("/no/such/folder")).is_err()
+    }
+}

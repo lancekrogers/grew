@@ -1,0 +1,151 @@
+namespace grew
+
+/// Shows what grew on disk between two snapshots
+@derive(cli.Command)
+@cli.Command(name: "grew", version: "0.1.0", after_help: "Snapshots are kept in ~/.local/share/grew/grew.db (set GREW_DB to move it).")
+pub enum Cmd {
+    @cli.Command(help: "Measure a folder and save the sizes")
+    Snap {
+        @cli.Command(positional: true, help: "Folder to measure (default: your home folder)")
+        path: Option<str>,
+    },
+    @cli.Command(help: "Show what changed between two snapshots of the same folder")
+    Diff {
+        @cli.Command(positional: true, help: "Older snapshot id (default: the one before the newer)")
+        from: Option<i64>,
+        @cli.Command(positional: true, help: "Newer snapshot id (default: the latest)")
+        to: Option<i64>,
+        @cli.Command(short: "n", help: "Rows to show", default: "20")
+        top: u64,
+        @cli.Command(help: "Ignore changes smaller than this, such as 500K, 50M or 1.5G", default: "10M")
+        min: str,
+        @cli.Command(help: "Print JSON")
+        json: bool,
+    },
+    @cli.Command(help: "List saved snapshots")
+    List,
+}
+
+@derive(Show)
+pub enum Oops { Msg { text: str } }
+
+@derive(std.Json)
+struct JsonRow { path: str, status: str, delta: i64, now: u64 }
+
+@derive(std.Json)
+struct JsonDiff { root: str, from: i64, to: i64, total_before: u64, total_after: u64, rows: Vec<JsonRow> }
+
+fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$text\n")? }
+
+fn when(ns: i64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns }
+    std.time.format_civil(std.time.local(t) ?? std.time.at_offset(t, 0), "%Y-%m-%d %H:%M")
+}
+
+fn full_path(root: str, path: str) -> str {
+    if path.is_empty() { root.clone() } else if root == "/" { "/$path" } else { "$root/$path" }
+}
+
+fn snap(path: Option<str>) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } fails { Oops, sql.Error, std.sys.IoError } {
+    let asked = path ?? (std.sys.Env.var("HOME") ?? "/")
+    let root = std.path.resolve(asked)?
+    let timer = std.time.Timer.start()
+    let s = try { scan(root)? } catch {
+        std.os.Errno { code } => fail .Msg("cannot read $root (error $code)")
+    }
+    let scan_ms = timer.elapsed_ms()
+    let id = save(root, std.sys.Clock.wall().ns, s)?
+    say("Snapshot $id: ${show_size(s.total)} in $root")?
+    say("${s.files} files, ${s.dirs} folders, measured in ${scan_ms / 1000}.${scan_ms / 100 % 10}s, saved in ${(timer.elapsed_ms() - scan_ms) / 1000}s")?
+    if s.unreadable > 0 { say("${s.unreadable} items could not be read, so they are not counted")? }
+}
+
+fn pick(id: i64) -> Snap needs { sql.Db } fails { Oops, sql.Error } {
+    let .Some(s) = find_snap(id)? else { fail .Msg("there is no snapshot $id; see `grew list`") }
+    s
+}
+
+fn status_word(s: Status) -> str {
+    match s { .New => "new", .Gone => "gone", .Changed => "changed", .Rest => "rest" }
+}
+
+fn diff(from: Option<i64>, to: Option<i64>, top: u64, min: u64, json: bool) needs { sql.Db, std.sys.Stdio, std.sys.Clock } fails { Oops, sql.Error, std.sys.IoError } {
+    let newer = if to is .Some(id) { pick(id)? } else {
+        let all = snaps()?
+        if all.is_empty() { fail .Msg("no snapshots yet; run `grew snap` first") }
+        pick(all[all.len() - 1].id)?
+    }
+    let older = if from is .Some(id) { pick(id)? } else {
+        let .Some(s) = previous(newer.root, newer.id)? else {
+            fail .Msg("only one snapshot of ${newer.root}; run `grew snap` again later")
+        }
+        s
+    }
+    if older.root != newer.root { fail .Msg("snapshots ${older.id} and ${newer.id} are of different folders") }
+    let rows = compare(entries(older.id)?, entries(newer.id)?, if min < KEEP_BYTES { KEEP_BYTES } else { min })
+    if json {
+        let out = JsonDiff { root: newer.root.clone(), from: older.id, to: newer.id, total_before: older.total, total_after: newer.total, rows: [] }
+        for r in rows {
+            out.rows.push(JsonRow { path: full_path(newer.root, r.path), status: status_word(r.status), delta: r.delta, now: r.now })
+        }
+        say(std.json.encode(out))?
+        return
+    }
+    say("${newer.root}: ${show_delta(newer.total.to_i64() - older.total.to_i64())}, now ${show_size(newer.total)}")?
+    say("from ${when(older.taken_at)} (snapshot ${older.id}) to ${when(newer.taken_at)} (snapshot ${newer.id})\n")?
+    if older.unreadable != newer.unreadable {
+        say("Note: unreadable items went from ${older.unreadable} to ${newer.unreadable}, which can look like growth.\n")?
+    }
+    let shown: u64 = 0
+    let hidden: u64 = 0
+    let rest: i64 = 0
+    say("${pad_left("change", 11)}  ${pad_left("now", 10)}")?
+    for r in rows {
+        if r.status == .Rest { rest = r.delta; continue }
+        if shown == top { hidden += 1; continue }
+        shown += 1
+        let tag = match r.status { .New => "  (new)", .Gone => "  (gone)", _ => "" }
+        say("${pad_left(show_delta(r.delta), 11)}  ${pad_left(show_size(r.now), 10)}  ${full_path(newer.root, r.path)}$tag")?
+    }
+    if rest != 0 { say("${pad_left(show_delta(rest), 11)}  ${pad_left("", 10)}  smaller changes")? }
+    if hidden > 0 { say("\n$hidden more rows; use --top to see them")? }
+}
+
+fn list() needs { sql.Db, std.sys.Stdio, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    for s in snaps()? {
+        say("${pad_left("${s.id}", 4)}  ${when(s.taken_at)}  ${pad_left(show_size(s.total), 10)}  ${s.root}")?
+    }
+}
+
+fn run(cmd: Cmd) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } fails { Oops, sql.Error, std.sys.IoError } {
+    migrate()?
+    match cmd {
+        .Snap(path) => snap(path)?
+        .Diff { from, to, top, min, json } => {
+            let floor = try { parse_size(min)? } catch { std.Malformed { .. } => fail .Msg("'$min' is not a size; try 50M") }
+            diff(from, to, top, floor, json)?
+        }
+        .List => list()?
+    }
+}
+
+fn db_path() -> str needs { std.sys.Env, std.sys.Fs } fails { Oops, std.sys.IoError } {
+    if std.sys.Env.var("GREW_DB") is .Some(p) { return p.clone() }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail .Msg("HOME is not set; set GREW_DB instead") }
+    std.sys.Fs.make_dir_all("$home/.local/share/grew")?
+    "$home/.local/share/grew/grew.db"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks } {
+        let cmd = try { cli.parse<Cmd>(std.os.args())? } catch { u => return cli.report(move u) }
+        try {
+            provide { sql.sqlite.Open(db_path()?, trusted: true) } { run(cmd)? }
+            0
+        } catch {
+            Oops.Msg { text } => { std.sys.Stdio.eprintln("grew: $text"); 1 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("grew: $path: ${kind.message()}"); 1 }
+            e => { std.sys.Stdio.eprintln("grew: database: $e"); 1 }
+        }
+    }
+}

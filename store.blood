@@ -1,0 +1,68 @@
+namespace grew
+
+@derive(sql.Row)
+pub struct Snap {
+    pub id: i64
+    pub taken_at: i64
+    pub root: str
+    pub total: u64
+    pub files: u64
+    pub dirs: u64
+    pub unreadable: u64
+}
+
+@derive(sql.Row)
+struct EntryRow {
+    path: str
+    is_dir: bool
+    bytes: u64
+}
+
+pub fn migrate() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate([
+        sql.Migration { version: 1, name: "snapshots", up: """
+            CREATE TABLE snap(
+                id INTEGER PRIMARY KEY, taken_at INTEGER NOT NULL, root TEXT NOT NULL,
+                total INTEGER NOT NULL, files INTEGER NOT NULL, dirs INTEGER NOT NULL,
+                unreadable INTEGER NOT NULL
+            );
+            CREATE TABLE entry(
+                snap_id INTEGER NOT NULL REFERENCES snap(id), path TEXT NOT NULL,
+                is_dir INTEGER NOT NULL, bytes INTEGER NOT NULL
+            );
+            CREATE INDEX entry_snap ON entry(snap_id);
+            """ },
+    ])?
+}
+
+/// Saves a scan in one transaction, so an interrupted save leaves no partial snapshot.
+pub fn save(root: str, taken_at: i64, s: Scan) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let id = tx.scalar<i64>(sql"INSERT INTO snap(taken_at, root, total, files, dirs, unreadable) VALUES($taken_at, $root, ${s.total}, ${s.files}, ${s.dirs}, ${s.unreadable}) RETURNING id")?
+        for e in s.entries {
+            let _ = tx.exec(sql"INSERT INTO entry(snap_id, path, is_dir, bytes) VALUES($id, ${e.path}, ${e.is_dir}, ${e.bytes})")?
+        }
+        id
+    }?
+}
+
+pub fn snaps() -> Vec<Snap> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, taken_at, root, total, files, dirs, unreadable FROM snap ORDER BY id".query_as<Snap>()?
+}
+
+pub fn find_snap(id: i64) -> Option<Snap> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, taken_at, root, total, files, dirs, unreadable FROM snap WHERE id = $id".query_opt<Snap>()?
+}
+
+pub fn entries(id: i64) -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Entry> = []
+    for r in sql"SELECT path, is_dir, bytes FROM entry WHERE snap_id = $id".query_as<EntryRow>()? {
+        out.push(Entry { path: r.path.clone(), is_dir: r.is_dir, bytes: r.bytes })
+    }
+    out
+}
+
+/// The newest snapshot of `root` older than `id`.
+pub fn previous(root: str, id: i64) -> Option<Snap> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, taken_at, root, total, files, dirs, unreadable FROM snap WHERE root = $root AND id < $id ORDER BY id DESC LIMIT 1".query_opt<Snap>()?
+}

@@ -1,0 +1,60 @@
+namespace grew
+
+struct Node { parent: u64, name: str, bytes: u64, seen: bool }
+
+priv fn path_of(nodes: Vec<Node>, id: u64) -> str {
+    let names: Vec<str> = []
+    let i = id
+    while i != 0 { names.push(nodes[i].name.clone()); i = nodes[i].parent }
+    names.reverse()
+    std.text.join(names, "/")
+}
+
+/// Turns the workers' records into totals per directory. Ids are handed out parent first, so
+/// walking them backwards adds every directory to its parent after its own children.
+pub fn gather(parts: Vec<Part>, count: u64) -> Scan {
+    let nodes: Vec<Node> = Vec.with_capacity(count)
+    for _ in 0..count { nodes.push(Node { parent: 0, name: "", bytes: 0, seen: false }) }
+    let out = Scan { entries: [], total: 0, files: 0, dirs: 0, unreadable: 0 }
+    for p in parts {
+        out.files += p.files
+        out.unreadable += p.unreadable
+        for d in p.dirs {
+            let i = d.id.to_u64()
+            nodes[i] = Node { parent: d.parent.to_u64(), name: d.name.clone(), bytes: d.own, seen: true }
+            out.dirs += 1
+        }
+    }
+    // The name charged for a shared file must not depend on thread timing, or a later diff would
+    // show bytes moving between directories. The first path in sort order pays.
+    let owner: Map<(u64, u64), (str, u64, u64)> = Map.new()
+    for p in parts {
+        for l in p.links {
+            let path = child_path(path_of(nodes, l.dir.to_u64()), l.name)
+            let key = (l.dev, l.ino)
+            if owner.get_view(key) is .Some(o) { if o.0 <= path { continue } }
+            owner.insert(key, (path, l.dir.to_u64(), l.bytes))
+        }
+    }
+    owner.for_each { _, o =>
+        nodes[o.1].bytes += o.2
+        if o.2 >= KEEP_BYTES { out.entries.push(Entry { path: o.0.clone(), is_dir: false, bytes: o.2 }) }
+    }
+    for p in parts {
+        for f in p.big {
+            out.entries.push(Entry { path: child_path(path_of(nodes, f.dir.to_u64()), f.name), is_dir: false, bytes: f.bytes })
+        }
+    }
+    let i = count
+    while i > 1 {
+        i -= 1
+        if !nodes[i].seen { continue }
+        let bytes = nodes[i].bytes
+        let up = nodes[i].parent
+        nodes[up].bytes += bytes
+        if bytes >= KEEP_BYTES { out.entries.push(Entry { path: path_of(nodes, i), is_dir: true, bytes }) }
+    }
+    out.total = nodes[0].bytes
+    out.entries.push(Entry { path: "", is_dir: true, bytes: out.total })
+    out
+}

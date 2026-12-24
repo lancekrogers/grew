@@ -1,0 +1,18 @@
+namespace grew
+
+test "sizes" {
+    assert show_size(0) == "0 KB"
+    assert show_size(1_500_000) == "1.5 MB"
+    assert show_size(40_200_000_000) == "40.2 GB"
+    assert show_delta(-2_000_000) == "-2.0 MB"
+}
+
+test "parses sizes and refuses junk" {
+    assert parse_size("50M")? == 50_000_000
+    assert parse_size("1.5g")? == 1_500_000_000
+    assert parse_size("1234")? == 1234
+    assert (parse_size("abc") ?? 7) == 7
+    assert (parse_size("-5M") ?? 7) == 7
+    assert (parse_size("") ?? 7) == 7
+    assert (parse_size("M") ?? 7) == 7
+}

@@ -1,0 +1,71 @@
+namespace grew
+
+@derive(Copy, Eq, Show)
+pub enum Status { New, Gone, Changed, Rest }
+
+/// Bytes gained or lost at one path. `delta` excludes anything reported on another row, so the
+/// rows of a diff always add up to the change in the total.
+@derive(Eq, Show)
+pub struct Row {
+    pub path: str
+    pub status: Status
+    pub delta: i64
+    pub now: u64
+}
+
+struct Pair {
+    path: str
+    before: Option<u64>
+    after: Option<u64>
+}
+
+priv fn signed(n: Option<u64>) -> i64 { (n ?? 0).to_i64() }
+
+priv fn abs(n: i64) -> u64 { if n < 0 { (-n).to_u64() } else { n.to_u64() } }
+
+/// Charges every changed byte to one path: the deepest one whose own change is at least `min`.
+/// Smaller changes roll up into the parent. A path that appeared or vanished is one row.
+pub fn compare(before: Vec<Entry>, after: Vec<Entry>, min: u64) -> Vec<Row> {
+    let at: Map<str, u64> = Map.new()
+    let pairs: Vec<Pair> = []
+    for e in before {
+        at.insert(e.path.clone(), pairs.len())
+        pairs.push(Pair { path: e.path.clone(), before: .Some(e.bytes), after: .None })
+    }
+    for e in after {
+        if at.get_cloned(e.path) is .Some(i) {
+            pairs[i].after = .Some(e.bytes)
+        } else {
+            at.insert(e.path.clone(), pairs.len())
+            pairs.push(Pair { path: e.path.clone(), before: .None, after: .Some(e.bytes) })
+        }
+    }
+    let whole_paths: Set<str> = Set.new()
+    for p in pairs {
+        if p.before.is_none() || p.after.is_none() { let _ = whole_paths.insert(p.path.clone()) }
+    }
+    // A child's path is longer than its parent's, so children settle first.
+    pairs.sort_by { a, b => b.path.len().cmp(a.path.len()) }
+    let explained: Map<str, i64> = Map.new()
+    let rows: Vec<Row> = []
+    for p in pairs {
+        let delta = signed(p.after) - signed(p.before)
+        let whole = p.before.is_none() || p.after.is_none()
+        let below = if whole { 0 } else { explained.get_cloned(p.path) ?? 0 }
+        let own = delta - below
+        let is_root = p.path.is_empty()
+        // Paths inside a new or vanished directory are covered by that directory's row.
+        let covered = whole && whole_paths.contains(parent_path(p.path) ?? "")
+        let reported = !covered && !is_root && abs(own) >= min
+        if reported || (is_root && own != 0) {
+            let status: Status = if is_root { .Rest } else if p.before.is_none() { .New } else if p.after.is_none() { .Gone } else { .Changed }
+            rows.push(Row { path: p.path.clone(), status, delta: own, now: p.after ?? 0 })
+        }
+        if parent_path(p.path) is .Some(up) {
+            let add = if reported { delta } else { below }
+            explained.insert(up.clone(), (explained.get_cloned(up) ?? 0) + add)
+        }
+    }
+    rows.sort_by { a, b => abs(b.delta).cmp(abs(a.delta)) }
+    rows
+}
