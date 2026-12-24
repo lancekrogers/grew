@@ -4,17 +4,21 @@ blood := env("HOME") / ".blood/bin/blood"
 default:
     @just --list
 
+# Download the packages in package.lock
+fetch:
+    {{blood}} pkg fetch
+
 # Build bin/grew
-build:
+build: fetch
     mkdir -p bin
     {{blood}} build grew.main -o bin/grew
 
 # Run all tests
-test:
+test: fetch
     {{blood}} test
 
 # Type-check and lint
-check:
+check: fetch
     {{blood}} check
     {{blood}} lint
 
