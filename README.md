@@ -1,15 +1,15 @@
 <p align="center">
   <img src="docs/assets/grew-logo.svg" width="360" alt="grew">
 </p>
-<p align="center"><strong>See what grew on your Mac's disk.</strong></p>
+<p align="center"><strong>See what grew on your disk.</strong></p>
 <p align="center">
   <a href="https://github.com/lancekrogers/grew/actions/workflows/ci.yml"><img src="https://github.com/lancekrogers/grew/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/written%20in-Blood-e5383b.svg" alt="Written in Blood"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e5383b.svg" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%2015%2B%20Apple%20Silicon-e5383b.svg" alt="macOS 15 or newer on Apple Silicon">
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-e5383b.svg" alt="macOS and Linux">
 </p>
 
-**grew is a macOS command-line tool that shows which files and folders used up your disk space between two points in time.** It's written in the [Blood programming language](https://blood-lang.org).
+**grew is a command-line tool for macOS and Linux that shows which files and folders used up your disk space between two points in time.** It's written in the [Blood programming language](https://blood-lang.org).
 
 Tools like `du` and `ncdu` show what is big. `grew` shows what changed: take a snapshot today, take another when the disk fills up, and compare them.
 
@@ -27,7 +27,14 @@ from 2026-12-20 09:15 (snapshot 1) to 2026-12-24 16:48 (snapshot 2)
 
 ## Install
 
-There are no prebuilt binaries yet, so you build it from source. You need macOS 15 or newer on Apple Silicon, the Xcode Command Line Tools, [just](https://github.com/casey/just), and [Blood](https://github.com/anomalyco/blood#get-started).
+There are no prebuilt binaries yet, so you build it from source. You need [just](https://github.com/casey/just), [Blood](https://github.com/anomalyco/blood#get-started), and:
+
+| System | Needs |
+|---|---|
+| macOS 15 or newer, Apple Silicon | Xcode Command Line Tools |
+| Linux, x86-64 or ARM64 | glibc 2.27+, Clang 16+, Git |
+
+On an Intel CPU older than Haswell or an AMD CPU older than Zen, run `export BLOOD_CPU=generic` before you build. Windows isn't supported.
 
 ```sh
 git clone https://github.com/lancekrogers/grew.git
@@ -56,22 +63,22 @@ grew list            # saved snapshots
 Each changed byte is charged to one place: the deepest folder or file whose own change is at least `--min` (10 MB by default). Smaller changes roll up into the folder above, so the rows add up to the change in the total. A folder that appeared or vanished is one row.
 
 - Sizes are disk space used, in decimal units like Finder's.
-- A hard-linked file counts once. APFS clones count in full each time, as they do in `du`.
-- Other volumes, and iCloud folders that aren't downloaded, are skipped.
+- A hard-linked file counts once. Copies that share space (APFS clones, Btrfs and XFS reflinks) count in full each time, as they do in `du`.
+- Other volumes, Btrfs subvolumes inside the folder, and iCloud folders that aren't downloaded are skipped.
 - Items under 1 MiB count towards their folder but aren't stored by name. Something that grew past 1 MiB since the older snapshot shows as new.
-- Folders macOS won't let your terminal read are left out. `snap` says how many.
+- The contents of folders you don't have permission to read are left out. `snap` says how many.
 
 ## Speed
 
-Measuring a folder of 3 million files on an M4 Max:
+Each machine measured a folder of about 3 million files:
 
-| Tool | Time |
-|---|---|
-| `grew snap` | 10.3 s |
-| `ncdu -t 8` (2.9.2) | 12.9 s |
-| `du` | 57.0 s |
+| Tool | MacBook, M4 Max | Linux, Ryzen 9 3900X, ext4 |
+|---|---|---|
+| `grew snap` | 10.3 s | 2.1 s |
+| `ncdu -t 8` (2.9.2) | 12.9 s | not tested |
+| `du` | 57.0 s | 8.0 s |
 
-These are single runs, not a careful benchmark. `grew` and `du` reported the same total.
+These are single runs on different folders, with the file system already cached on Linux, not a careful benchmark. `grew` and `du` reported the same total on both.
 
 ## Written in Blood
 
@@ -79,7 +86,7 @@ These are single runs, not a careful benchmark. `grew` and `du` reported the sam
 
 | File | What it shows |
 |---|---|
-| [`scan.blood`](scan.blood) | Parallel folder scanning with tasks and the `walk` package's bulk directory reader (`getattrlistbulk`) |
+| [`scan.blood`](scan.blood) | Parallel folder scanning with tasks, using `getattrlistbulk` on macOS and `statx` on Linux |
 | [`store.blood`](store.blood) | SQLite through `sql` and `sql.sqlite` |
 | [`diff.blood`](diff.blood) | Working out which path each change belongs to |
 | [`main.blood`](main.blood) | A command-line interface from `@derive(cli.Command)` |

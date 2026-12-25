@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       BLOOD_VERSION: "0.0.22"
@@ -20,7 +24,11 @@ jobs:
         run: |
           curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
-          brew install just
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install just
+          else
+            sudo apt-get update -qq && sudo apt-get install -y just
+          fi
       - run: just test
       - run: just check
       - run: just build
@@ -34,3 +42,12 @@ jobs:
           bin/grew snap "$RUNNER_TEMP/work"
           bin/grew diff | tee "$RUNNER_TEMP/out"
           grep -q 'new.bin  (new)' "$RUNNER_TEMP/out"
+      - name: Compare a total with du
+        env:
+          GREW_DB: ${{ runner.temp }}/grew-du.db
+        run: |
+          bin/grew snap "$HOME/.blood"
+          want=$(($(du -skx "$HOME/.blood" | cut -f1) * 1024))
+          got=$(sqlite3 "$GREW_DB" 'select total from snap')
+          echo "du $want, grew $got"
+          diff=$((want - got)); test "${diff#-}" -lt 1024

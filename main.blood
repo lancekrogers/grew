@@ -57,7 +57,7 @@ fn snap(path: Option<str>) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdi
     let id = save(root, std.sys.Clock.wall().ns, s)?
     say("Snapshot $id: ${show_size(s.total)} in $root")?
     say("${s.files} files, ${s.dirs} folders, measured in ${scan_ms / 1000}.${scan_ms / 100 % 10}s, saved in ${(timer.elapsed_ms() - scan_ms) / 1000}s")?
-    if s.unreadable > 0 { say("${s.unreadable} items could not be read, so they are not counted")? }
+    if s.unreadable > 0 { say("Could not read ${s.unreadable} ${if s.unreadable == 1 { "item" } else { "items" }}, so the total leaves out what is inside")? }
 }
 
 fn pick(id: i64) -> Snap needs { sql.Db } fails { Oops, sql.Error } {

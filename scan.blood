@@ -4,6 +4,8 @@ const BUF_BYTES: u64 = 65_536
 const MOUNT_POINT: u32 = 1
 /// An iCloud directory whose contents are not on this disk. Listing one would download it.
 const DATALESS: u32 = 0x4000_0000
+/// The last flag is AT_NO_AUTOMOUNT: measuring a folder must not mount anything.
+const STATX_FLAGS: i32 = std.os.AT_SYMLINK_NOFOLLOW | std.os.AT_STATX_DONT_SYNC | 0x800
 
 pub struct Job { id: u32, parent: u32, name: str, path: str, own: u64 }
 
@@ -24,15 +26,26 @@ pub struct Part {
 
 pub fn Part.new() -> Part { Part { dirs: [], big: [], links: [], files: 0, unreadable: 0 } }
 
-/// Lists one directory: files go to `part`, subdirectories to `todo`. Stays on device `dev`.
-priv fn read_dir(job: Job, dev: u64, next_id: std.sync.Atomic<u32>, mut buf: std.bytes.Bytes, mut part: Part, mut todo: Vec<Job>)
+priv fn add_dir(job: Job, name: str, bytes: u64, next_id: std.sync.Atomic<u32>, mut todo: Vec<Job>) {
+    let path = if job.path == "/" { "/$name" } else { "${job.path}/$name" }
+    todo.push(Job { id: next_id.fetch_add(1, .Relaxed), parent: job.id, name: name.clone(), path, own: bytes })
+}
+
+/// Records one file and returns the bytes its directory owns. A linked file is charged later.
+priv fn add_file(dir: u32, name: str, bytes: u64, dev: u64, ino: u64, nlink: u32, mut part: Part) -> u64 {
+    part.files += 1
+    if nlink > 1 {
+        part.links.push(LinkRec { dev, ino, dir, name: name.clone(), bytes })
+        return 0
+    }
+    if bytes >= KEEP_BYTES { part.big.push(FileRec { dir, name: name.clone(), bytes }) }
+    bytes
+}
+
+/// macOS returns a directory's names and sizes together.
+priv fn list_macos(fd: std.os.DirFd, job: Job, dev: u64, next_id: std.sync.Atomic<u32>, mut own: u64, mut buf: std.bytes.Bytes, mut part: Part, mut todo: Vec<Job>)
     needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno }
 {
-    let fd = std.os.DirFd.open_dir_nofollow(job.path)?
-    defer std.os.DirFd.close_quiet(move fd)
-    let own = job.own
-    // Recorded on every exit, so a directory that fails half way keeps what was read.
-    defer part.dirs.push(DirRec { id: job.id, parent: job.parent, name: job.name.clone(), own })
     loop {
         let n = walk.bulk_read_dir_chunk(fd, .Identity, mut buf, BUF_BYTES)?
         if n <= 0 { return }
@@ -49,20 +62,53 @@ priv fn read_dir(job: Job, dev: u64, next_id: std.sync.Atomic<u32>, mut buf: std
                     let name = std.text.from_utf8_lossy(raw[noff..noff + raw_len])
                     if walk.darwin_objtype_kind(objtype) is .Dir {
                         if edev != dev || mnt_status & MOUNT_POINT != 0 || st_fl & DATALESS != 0 { continue }
-                        let path = if job.path == "/" { "/$name" } else { "${job.path}/$name" }
-                        todo.push(Job { id: next_id.fetch_add(1, .Relaxed), parent: job.id, name, path, own: dsize })
+                        add_dir(job, name, dsize, next_id, mut todo)
                         continue
                     }
-                    part.files += 1
-                    if nlink > 1 {
-                        part.links.push(LinkRec { dev: edev, ino, dir: job.id, name, bytes: dsize })
-                        continue
-                    }
-                    own += dsize
-                    if dsize >= KEEP_BYTES { part.big.push(FileRec { dir: job.id, name, bytes: dsize }) }
+                    own += add_file(job.id, name, dsize, edev, ino, nlink, mut part)
                 }
             }
         }
+    }
+}
+
+/// Linux lists names first, then needs one call per entry for its size.
+priv fn list_linux(fd: std.os.DirFd, job: Job, dev: u64, next_id: std.sync.Atomic<u32>, mut own: u64, mut buf: std.bytes.Bytes, mut part: Part, mut todo: Vec<Job>)
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let cur = std.os.DirCursor.new()
+    let st = std.os.zero_statx()
+    loop {
+        let .Some(e) = cur.next(fd, mut buf, BUF_BYTES)? else { return }
+        let code = try { fd.statx_in(buf, e.name_off, e.name_len, STATX_FLAGS, std.os.STATX_LITE, mut st)?; 0 } catch {
+            std.os.Errno { code } => code
+        }
+        // Deleted since it was listed.
+        if code == std.os.ENOENT { continue }
+        if code != 0 { part.unreadable += 1; continue }
+        let name = std.text.from_utf8_lossy(buf.view_range(e.name_off, e.name_off + e.name_len))
+        let bytes = st.blocks * 512
+        if st.mode & 0xF000 == 0x4000 {
+            if st.dev() == dev { add_dir(job, name, bytes, next_id, mut todo) }
+            continue
+        }
+        own += add_file(job.id, name, bytes, st.dev(), st.ino, st.nlink, mut part)
+    }
+}
+
+/// Lists one directory: files go to `part`, subdirectories to `todo`. Stays on device `dev`.
+priv fn read_dir(job: Job, dev: u64, next_id: std.sync.Atomic<u32>, mut buf: std.bytes.Bytes, mut part: Part, mut todo: Vec<Job>)
+    needs { std.os.Libc, walk.DarwinBulkSys } fails { std.os.Errno }
+{
+    let own = job.own
+    // Recorded on every exit, so a directory that cannot be opened, or fails half way, still counts.
+    defer part.dirs.push(DirRec { id: job.id, parent: job.parent, name: job.name.clone(), own })
+    let fd = std.os.DirFd.open_dir_nofollow(job.path)?
+    defer std.os.DirFd.close_quiet(move fd)
+    if std.os.linux() {
+        list_linux(fd, job, dev, next_id, mut own, mut buf, mut part, mut todo)?
+    } else {
+        list_macos(fd, job, dev, next_id, mut own, mut buf, mut part, mut todo)?
     }
 }
 
@@ -111,10 +157,11 @@ priv fn work(q: std.sync.Mutex<Queue>, waiting: std.sync.Atomic<u64>, pending: s
 /// Measures everything under `root` that is on the same volume.
 pub fn scan(root: str) -> Scan needs { std.os.Libc, walk.DarwinBulkSys, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno } {
     let probe = std.os.DirFd.open_dir_nofollow(root)?
-    let dev = walk.dir_dev(probe)
-    std.os.DirFd.close_quiet(move probe)
-    let .Some(d) = dev else { fail std.os.Errno { code: std.os.EIO } }
-    let q = std.sync.Mutex.new(Queue { jobs: [Job { id: 0, parent: 0, name: "", path: root.clone(), own: 0 }] })
+    defer std.os.DirFd.close_quiet(move probe)
+    let st = probe.borrow().fstat()?
+    let d = std.sys.stat_dev(st)
+    let own = std.sys.stat_blocks(st).to_u64() * 512
+    let q = std.sync.Mutex.new(Queue { jobs: [Job { id: 0, parent: 0, name: "", path: root.clone(), own }] })
     let waiting = std.sync.Atomic.new<u64>(0)
     let pending = std.sync.Atomic.new<u64>(1)
     let next_id = std.sync.Atomic.new<u32>(1)
