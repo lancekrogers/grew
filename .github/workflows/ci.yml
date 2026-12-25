@@ -38,7 +38,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/work"
           bin/grew snap "$RUNNER_TEMP/work"
-          dd if=/dev/urandom of="$RUNNER_TEMP/work/new.bin" bs=1m count=20
+          dd if=/dev/urandom of="$RUNNER_TEMP/work/new.bin" bs=1048576 count=20
           bin/grew snap "$RUNNER_TEMP/work"
           bin/grew diff | tee "$RUNNER_TEMP/out"
           grep -q 'new.bin  (new)' "$RUNNER_TEMP/out"
