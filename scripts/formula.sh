@@ -15,8 +15,10 @@ class Grew < Formula
   on_macos do
     depends_on arch: :arm64
     depends_on macos: :sequoia
-    url "$(url grew-macos-arm64)"
-    sha256 "$(sha grew-macos-arm64)"
+    on_arm do
+      url "$(url grew-macos-arm64)"
+      sha256 "$(sha grew-macos-arm64)"
+    end
   end
 
   on_linux do
