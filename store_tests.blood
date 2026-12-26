@@ -15,14 +15,13 @@ test "a saved snapshot reads back" {
     }
 }
 
-test "previous skips other roots" {
+test "forgetting a snapshot leaves the others" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         migrate()?
-        let a = save("/r", 1, scan_of(1))?
-        let _ = save("/other", 2, scan_of(2))?
-        let c = save("/r", 3, scan_of(3))?
-        assert previous("/r", c)? is .Some(s) && s.id == a
-        assert previous("/r", a)?.is_none()
-        assert find_snap(99)?.is_none()
+        let a = save("/r", 1, scan_of(2_000_000))?
+        let b = save("/r", 2, scan_of(2_000_000))?
+        forget([a])?
+        assert snaps()?.len() == 1 && snaps()?[0].id == b
+        assert entries(a)?.is_empty() && entries(b)?.len() == 2
     }
 }

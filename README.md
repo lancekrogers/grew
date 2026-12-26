@@ -11,62 +11,83 @@
 
 **grew is a command-line tool for macOS and Linux that shows which files and folders used up your disk space between two points in time.** It's written in the [Blood programming language](https://blood-lang.org).
 
-Tools like `du` and `ncdu` show what is big. `grew` shows what changed: take a snapshot today, take another when the disk fills up, and compare them.
+Tools like `du` and `ncdu` show what is big. `grew` shows what changed since last time.
 
 ```console
-$ grew diff
-/Users/you/work: +169.8 MB, now 277.8 MB
-from 2026-12-20 09:15 (snapshot 1) to 2026-12-24 16:48 (snapshot 2)
+$ grew
+~ is using 610.1 GB, 8.4 GB more than 4 days ago (2026-12-20 09:15).
 
-     change         now
-  +188.7 MB    188.7 MB  /Users/you/work/cache/models/new.bin  (new)
-   -62.9 MB        0 KB  /Users/you/work/cache/models/old.bin  (gone)
-   +39.8 MB     39.8 MB  /Users/you/work/projects/site/node_modules  (new)
-    +4.1 MB              smaller changes
+Grew
+    +7.9 GB  ~/.cache/models/new-model.bin  (new)
+    +1.2 GB  ~/projects/site/node_modules  (now 1.6 GB)
+
+Shrank
+   -812.4 MB  ~/Downloads/old-installer.dmg  (deleted)
+
+Everything else: +112.6 MB
 ```
 
 ## Install
 
-There are no prebuilt binaries yet, so you build it from source. You need [just](https://github.com/casey/just), [Blood](https://github.com/anomalyco/blood#get-started), and:
-
-| System | Needs |
-|---|---|
-| macOS 15 or newer, Apple Silicon | Xcode Command Line Tools |
-| Linux, x86-64 or ARM64 | glibc 2.27+, Clang 16+, Git |
-
-On an Intel CPU older than Haswell or an AMD CPU older than Zen, run `export BLOOD_CPU=generic` before you build. Windows isn't supported.
+With [Homebrew](https://brew.sh), on macOS or Linux:
 
 ```sh
-git clone https://github.com/lancekrogers/grew.git
-cd grew
-just install   # builds grew and copies it to ~/.local/bin
+brew install lancekrogers/tap/grew
 ```
 
-Make sure `~/.local/bin` is on your `PATH`.
+Or without it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lancekrogers/grew/main/install.sh | sh
+```
+
+The script puts `grew` in `~/.local/bin` and doesn't need `sudo`. `grew` runs on Macs with Apple Silicon (macOS 15 or newer) and on Linux, x86-64 or ARM64, any distribution. There is no Windows version.
 
 ## Use
 
 ```sh
-grew snap            # measure your home folder and save the sizes
-grew snap ~/work     # measure another folder
-grew diff            # what changed since the snapshot before
-grew diff 3 7        # compare two snapshots by id
-grew diff --min 1G   # only changes of 1 GB or more
-grew diff --json     # the same, for scripts
-grew list            # saved snapshots
+grew
 ```
 
-`grew` only reads the folders it measures. Snapshots go in an SQLite database at `~/.local/share/grew/grew.db`. Set `GREW_DB` to keep it somewhere else.
+That's all. The first run shows your biggest folders and saves their sizes. Each run after that shows what changed since the last one.
+
+```sh
+grew ~/projects          # another folder
+grew --since 7d          # what changed in the last week (also 12h, 2w or 2026-12-20)
+grew --min 1M            # show smaller changes too (default 10M)
+grew --list              # earlier runs
+grew --json              # for scripts
+```
+
+`grew` can only compare with a time you ran it, so run it now and then.
+
+## Stop
+
+Nothing runs in the background, so there is nothing to turn off. To stop a run part way, press Ctrl-C. Nothing is saved.
+
+## Uninstall
+
+```sh
+grew --uninstall
+```
+
+It lists what it will delete and asks first: the program and the sizes it saved. If you used Homebrew, run `brew uninstall grew` afterwards to remove the program itself.
+
+## What it saves
+
+`grew` only reads the folders it measures. It never changes or deletes your files, and it never uses the network. Sizes are kept in one file, `~/.local/share/grew/grew.db`. Set `GREW_DB` to keep it somewhere else.
+
+Old runs thin out by themselves: every run is kept for two days, then one a day for 60 days, then one a week for a year.
 
 ## How changes are counted
 
-Each changed byte is charged to one place: the deepest folder or file whose own change is at least `--min` (10 MB by default). Smaller changes roll up into the folder above, so the rows add up to the change in the total. A folder that appeared or vanished is one row.
+Each changed byte is charged to one place: the deepest folder or file whose own change is at least `--min`. Smaller changes roll up into the folder above, so the rows add up to the change in the total. A folder that appeared or vanished is one row.
 
 - Sizes are disk space used, in decimal units like Finder's.
 - A hard-linked file counts once. Copies that share space (APFS clones, Btrfs and XFS reflinks) count in full each time, as they do in `du`.
 - Other volumes, Btrfs subvolumes inside the folder, and iCloud folders that aren't downloaded are skipped.
-- Items under 1 MiB count towards their folder but aren't stored by name. Something that grew past 1 MiB since the older snapshot shows as new.
-- The contents of folders you don't have permission to read are left out. `snap` says how many.
+- Items under 1 MiB count towards their folder but aren't stored by name. Something that grew past 1 MiB since the earlier run shows as new.
+- The contents of folders you don't have permission to read are left out. `grew` says how many.
 
 ## Speed
 
@@ -74,7 +95,7 @@ Each machine measured a folder of about 3 million files:
 
 | Tool | MacBook, M4 Max | Linux, Ryzen 9 3900X, ext4 |
 |---|---|---|
-| `grew snap` | 10.3 s | 2.1 s |
+| `grew` | 10.3 s | 2.1 s |
 | `ncdu -t 8` (2.9.2) | 12.9 s | not tested |
 | `du` | 57.0 s | 8.0 s |
 
@@ -82,7 +103,7 @@ These are single runs on different folders, with the file system already cached 
 
 ## Written in Blood
 
-[Blood](https://github.com/anomalyco/blood) is a new systems programming language that compiles to native code. `grew` is about 800 lines of it, tests included, and a small example of a real Blood program:
+[Blood](https://github.com/anomalyco/blood) is a new systems programming language that compiles to native code. `grew` is about 1,100 lines of it, tests included, and a small example of a real Blood program:
 
 | File | What it shows |
 |---|---|
@@ -94,14 +115,18 @@ These are single runs on different folders, with the file system already cached 
 
 Blood is pre-alpha and changes often, so `package.blood` pins version 0.0.22.
 
-## Develop
+## Build from source
+
+You need [just](https://github.com/casey/just), [Blood](https://github.com/anomalyco/blood#get-started), and the Xcode Command Line Tools on macOS, or Clang 16+ and Git on Linux.
 
 ```sh
-just test    # run the tests
-just check   # type-check and lint
-just build   # build bin/grew
+git clone https://github.com/lancekrogers/grew.git
+cd grew
+just install   # build and copy to ~/.local/bin
+just test      # run the tests
+just check     # type-check and lint
 ```
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) The downloads also contain Blood's libraries and, on Linux, musl. Their licenses are in [`licenses`](licenses).

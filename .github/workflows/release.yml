@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.22"
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, name: grew-macos-arm64, target: "" }
+          - { os: ubuntu-24.04, name: grew-linux-x86_64, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, name: grew-linux-arm64, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the version in the code
+        run: |
+          grep -qF "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+          grep -qF "version: \"${GITHUB_REF_NAME#v}\"" main.blood
+      - name: Install Blood
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq && sudo apt-get install -y musl-dev lld
+            # Runs on processors without AVX2 too.
+            echo BLOOD_CPU=generic >> "$GITHUB_ENV"
+          fi
+      - run: sh scripts/package.sh "${{ matrix.name }}" "${{ matrix.target }}"
+      - run: sh scripts/smoke.sh "dist/${{ matrix.name }}/grew"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.name }}.tar.gz
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - run: |
+          (cd assets && sha256sum -- *.tar.gz > checksums.txt)
+          sh scripts/formula.sh "${GITHUB_REF_NAME#v}" assets/checksums.txt > assets/grew.rb
+          cat assets/checksums.txt
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --title "grew $GITHUB_REF_NAME" --notes-file .github/release-notes.md

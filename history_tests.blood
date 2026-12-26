@@ -1,0 +1,41 @@
+namespace grew
+
+const D: i64 = 86_400_000_000_000
+
+fn taken(id: i64, at: i64, date: str) -> Taken { Taken { id, at, date: date.clone() } }
+
+test "reads ages and dates, and refuses junk" {
+    assert parse_since("7d")? == .Ago(7 * D)
+    assert parse_since("2w")? == .Ago(14 * D)
+    assert parse_since("2026-12-20")? == .On("2026-12-20")
+    for bad in ["", "d", "7", "7m", "-7d", "2026-13-01", "yesterday"] {
+        assert (try parse_since(bad)).is_err()
+    }
+}
+
+test "compares with the newest snapshot that is old enough" {
+    let all: Vec<Taken> = [taken(1, 10 * D, "2026-12-10"), taken(2, 15 * D, "2026-12-15"), taken(3, 19 * D, "2026-12-19")]
+    let now = 20 * D
+    assert pick_base(all, .LastTime, now) == .Some(3)
+    assert pick_base(all, .Ago(3 * D), now) == .Some(2)
+    assert pick_base(all, .On("2026-12-15"), now) == .Some(2)
+    assert pick_base(all, .Ago(90 * D), now) == .Some(1)
+    assert pick_base([], .LastTime, now) == .None
+}
+
+test "old snapshots thin out to one a day, then one a week" {
+    let now = 1000 * D
+    let all: Vec<Taken> = [
+        taken(1, 600 * D, ""),
+        taken(2, 700 * D, ""), taken(3, 701 * D, ""), taken(4, 707 * D, ""),
+        taken(5, 990 * D, ""), taken(6, 990 * D + 5, ""), taken(7, 991 * D, ""),
+        taken(8, 999 * D, ""), taken(9, 999 * D + 5, ""),
+    ]
+    assert stale(all, now) == [1, 3, 6]
+}
+
+test "ages read naturally" {
+    assert show_age(5) == "a moment ago"
+    assert show_age(D / 24) == "1 hour ago"
+    assert show_age(3 * D + 7) == "3 days ago"
+}

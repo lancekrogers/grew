@@ -1,29 +1,33 @@
 namespace grew
 
-/// Shows what grew on disk between two snapshots
+/// See what grew on your disk
 @derive(cli.Command)
-@cli.Command(name: "grew", version: "0.1.0", after_help: "Snapshots are kept in ~/.local/share/grew/grew.db (set GREW_DB to move it).")
-pub enum Cmd {
-    @cli.Command(help: "Measure a folder and save the sizes")
-    Snap {
-        @cli.Command(positional: true, help: "Folder to measure (default: your home folder)")
-        path: Option<str>,
-    },
-    @cli.Command(help: "Show what changed between two snapshots of the same folder")
-    Diff {
-        @cli.Command(positional: true, help: "Older snapshot id (default: the one before the newer)")
-        from: Option<i64>,
-        @cli.Command(positional: true, help: "Newer snapshot id (default: the latest)")
-        to: Option<i64>,
-        @cli.Command(short: "n", help: "Rows to show", default: "20")
-        top: u64,
-        @cli.Command(help: "Ignore changes smaller than this, such as 500K, 50M or 1.5G", default: "10M")
-        min: str,
-        @cli.Command(help: "Print JSON")
-        json: bool,
-    },
-    @cli.Command(help: "List saved snapshots")
-    List,
+@cli.Command(name: "grew", version: "0.1.0", after_help: """
+    Examples:
+      grew                what changed in your home folder since last time
+      grew ~/projects     the same for another folder
+      grew --since 7d     what changed in the last week
+
+    Each run measures the folder, compares it with an earlier run and saves the result.
+    Nothing runs in the background. Press Ctrl-C to stop a run; nothing is saved.
+    """)
+struct Args {
+    @cli.Command(positional: true, help: "Folder to measure (default: your home folder)")
+    folder: Option<str>,
+    @cli.Command(value_name: "WHEN", help: "Compare with an older run: 12h, 7d, 2w or 2026-12-20 (default: last run)")
+    since: Option<str>,
+    @cli.Command(value_name: "SIZE", help: "Ignore changes smaller than this, such as 1M or 2G", default: "10M")
+    min: str,
+    @cli.Command(value_name: "N", help: "How many changes to show", default: "20")
+    top: u64,
+    @cli.Command(help: "Print JSON")
+    json: bool,
+    @cli.Command(help: "List earlier runs")
+    list: bool,
+    @cli.Command(help: "Remove grew and everything it saved")
+    uninstall: bool,
+    @cli.Command(help: "With --uninstall, don't ask first")
+    yes: bool,
 }
 
 @derive(Show)
@@ -32,115 +36,136 @@ pub enum Oops { Msg { text: str } }
 @derive(std.Json)
 struct JsonRow { path: str, status: str, delta: i64, now: u64 }
 
+/// `since` is in Unix seconds. It and `total_before` are null on the first run.
 @derive(std.Json)
-struct JsonDiff { root: str, from: i64, to: i64, total_before: u64, total_after: u64, rows: Vec<JsonRow> }
+struct JsonReport { folder: str, since: Option<i64>, total_before: Option<u64>, total: u64, unreadable: u64, rows: Vec<JsonRow> }
 
-fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$text\n")? }
+fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(text)? }
 
-fn when(ns: i64) -> str needs { std.sys.Clock } {
+/// Shows or clears a one-line message, only when someone is watching.
+fn status(text: str) needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(2) { let _ = try std.sys.Stdio.write_err_bytes("\r\x1b[K$text") }
+}
+
+fn when(ns: i64, format: str) -> str needs { std.sys.Clock } {
     let t = std.time.Timestamp { ns }
-    std.time.format_civil(std.time.local(t) ?? std.time.at_offset(t, 0), "%Y-%m-%d %H:%M")
+    std.time.format_civil(std.time.local(t) ?? std.time.at_offset(t, 0), format)
 }
 
-fn full_path(root: str, path: str) -> str {
-    if path.is_empty() { root.clone() } else if root == "/" { "/$path" } else { "$root/$path" }
-}
-
-fn snap(path: Option<str>) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } fails { Oops, sql.Error, std.sys.IoError } {
-    let asked = path ?? (std.sys.Env.var("HOME") ?? "/")
-    let root = std.path.resolve(asked)?
-    let timer = std.time.Timer.start()
-    let s = try { scan(root)? } catch {
-        std.os.Errno { code } => fail .Msg("cannot read $root (error $code)")
-    }
-    let scan_ms = timer.elapsed_ms()
-    let id = save(root, std.sys.Clock.wall().ns, s)?
-    say("Snapshot $id: ${show_size(s.total)} in $root")?
-    say("${s.files} files, ${s.dirs} folders, measured in ${scan_ms / 1000}.${scan_ms / 100 % 10}s, saved in ${(timer.elapsed_ms() - scan_ms) / 1000}s")?
-    if s.unreadable > 0 { say("Could not read ${s.unreadable} ${if s.unreadable == 1 { "item" } else { "items" }}, so the total leaves out what is inside")? }
-}
-
-fn pick(id: i64) -> Snap needs { sql.Db } fails { Oops, sql.Error } {
-    let .Some(s) = find_snap(id)? else { fail .Msg("there is no snapshot $id; see `grew list`") }
-    s
+/// Resolved like the measured folder is, since a home folder can be a symlink.
+fn home() -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(h) = std.sys.Env.var("HOME") else { return "" }
+    std.path.resolve(h) ?? h.clone()
 }
 
 fn status_word(s: Status) -> str {
-    match s { .New => "new", .Gone => "gone", .Changed => "changed", .Rest => "rest" }
+    match s { .New => "new", .Gone => "deleted", .Changed => "changed", .Rest => "rest" }
 }
 
-fn diff(from: Option<i64>, to: Option<i64>, top: u64, min: u64, json: bool) needs { sql.Db, std.sys.Stdio, std.sys.Clock } fails { Oops, sql.Error, std.sys.IoError } {
-    let newer = if to is .Some(id) { pick(id)? } else {
-        let all = snaps()?
-        if all.is_empty() { fail .Msg("no snapshots yet; run `grew snap` first") }
-        pick(all[all.len() - 1].id)?
-    }
-    let older = if from is .Some(id) { pick(id)? } else {
-        let .Some(s) = previous(newer.root, newer.id)? else {
-            fail .Msg("only one snapshot of ${newer.root}; run `grew snap` again later")
+fn history(root: str) -> Vec<Taken> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let out: Vec<Taken> = []
+    for s in snaps()? { if s.root == root { out.push(Taken { id: s.id, at: s.taken_at, date: when(s.taken_at, "%Y-%m-%d") }) } }
+    out
+}
+
+fn measure(a: Args) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } fails { Oops, sql.Error, std.sys.IoError } {
+    let min = try { parse_size(a.min)? } catch { std.Malformed { .. } => fail .Msg("'${a.min}' is not a size; try 50M") }
+    let floor = if min < KEEP_BYTES { KEEP_BYTES } else { min }
+    let since: Since = if a.since is .Some(text) {
+        try { parse_since(text)? } catch { std.Malformed { .. } => fail .Msg("'$text' is not a time; try 12h, 7d, 2w or 2026-12-20") }
+    } else { .LastTime }
+    let asked = a.folder ?? (std.sys.Env.var("HOME") ?? "/")
+    let root = std.path.resolve(asked)?
+    status("Measuring ${show_path(root, "", home())} ... a big folder can take a minute")
+    let s = try { scan(root)? } catch {
+        std.os.Errno { code } => {
+            status("")
+            fail .Msg(if code == std.os.ENOENT { "there is no folder called '$asked'. Run plain `grew`, or see `grew --help`" }
+                else if code == std.os.ENOTDIR { "'$asked' is not a folder" }
+                else if code == std.os.EACCES || code == std.os.EPERM { "you don't have permission to read '$asked'" }
+                else { "cannot read '$asked' (error $code)" })
         }
-        s
     }
-    if older.root != newer.root { fail .Msg("snapshots ${older.id} and ${newer.id} are of different folders") }
-    let rows = compare(entries(older.id)?, entries(newer.id)?, if min < KEEP_BYTES { KEEP_BYTES } else { min })
-    if json {
-        let out = JsonDiff { root: newer.root.clone(), from: older.id, to: newer.id, total_before: older.total, total_after: newer.total, rows: [] }
-        for r in rows {
-            out.rows.push(JsonRow { path: full_path(newer.root, r.path), status: status_word(r.status), delta: r.delta, now: r.now })
-        }
-        say(std.json.encode(out))?
+    let now = std.sys.Clock.wall().ns
+    let earlier = history(root)?
+    let base: Option<Snap> = if pick_base(earlier, since, now) is .Some(id) { find_snap(id)? } else { .None }
+    let old: Vec<Entry> = if base is .Some(b) { entries(b.id)? } else { [] }
+    let _ = save(root, now, s)?
+    forget(stale(history(root)?, now))?
+    status("")
+    let rows: Vec<Row> = if base.is_some() { compare(old, s.entries, floor) } else { [] }
+    if a.json {
+        let out = JsonReport { folder: root.clone(), since: .None, total_before: .None, total: s.total, unreadable: s.unreadable, rows: [] }
+        if base is .Some(b) { out.since = .Some(b.taken_at / 1_000_000_000); out.total_before = .Some(b.total) }
+        for r in rows { out.rows.push(JsonRow { path: show_path(root, r.path, ""), status: status_word(r.status), delta: r.delta, now: r.now }) }
+        say("${std.json.encode(out)}\n")?
         return
     }
-    say("${newer.root}: ${show_delta(newer.total.to_i64() - older.total.to_i64())}, now ${show_size(newer.total)}")?
-    say("from ${when(older.taken_at)} (snapshot ${older.id}) to ${when(newer.taken_at)} (snapshot ${newer.id})\n")?
-    if older.unreadable != newer.unreadable {
-        say("Note: unreadable items went from ${older.unreadable} to ${newer.unreadable}, which can look like growth.\n")?
+    let skipped: u64 = 0
+    if base is .Some(b) {
+        let c = Change { before: b.total, after: s.total, age: show_age(now - b.taken_at), date: when(b.taken_at, "%Y-%m-%d %H:%M") }
+        if since is .Ago(ns) { if b.taken_at > now - ns { say("There is no run that old, so this compares with the oldest one.\n")? } }
+        if since is .On(date) { if when(b.taken_at, "%Y-%m-%d") > date { say("There is no run that old, so this compares with the oldest one.\n")? } }
+        say(change_report(root, home(), c, rows, a.top, floor))?
+        if s.unreadable != b.unreadable { skipped = s.unreadable }
+    } else {
+        say(first_report(root, home(), s))?
+        skipped = s.unreadable
     }
-    let shown: u64 = 0
-    let hidden: u64 = 0
-    let rest: i64 = 0
-    say("${pad_left("change", 11)}  ${pad_left("now", 10)}")?
-    for r in rows {
-        if r.status == .Rest { rest = r.delta; continue }
-        if shown == top { hidden += 1; continue }
-        shown += 1
-        let tag = match r.status { .New => "  (new)", .Gone => "  (gone)", _ => "" }
-        say("${pad_left(show_delta(r.delta), 11)}  ${pad_left(show_size(r.now), 10)}  ${full_path(newer.root, r.path)}$tag")?
-    }
-    if rest != 0 { say("${pad_left(show_delta(rest), 11)}  ${pad_left("", 10)}  smaller changes")? }
-    if hidden > 0 { say("\n$hidden more rows; use --top to see them")? }
+    if skipped > 0 { say("Note: ${show_count(skipped, "item")} couldn't be read, so what's inside isn't counted.\n")? }
 }
 
-fn list() needs { sql.Db, std.sys.Stdio, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
-    for s in snaps()? {
-        say("${pad_left("${s.id}", 4)}  ${when(s.taken_at)}  ${pad_left(show_size(s.total), 10)}  ${s.root}")?
-    }
+fn list() needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    let all = snaps()?
+    if all.is_empty() { say("No runs yet. Run `grew` to make the first one.\n")? }
+    for s in all { say("${when(s.taken_at, "%Y-%m-%d %H:%M")}  ${pad_left(show_size(s.total), 10)}  ${show_path(s.root, "", home())}\n")? }
 }
 
-fn run(cmd: Cmd) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } fails { Oops, sql.Error, std.sys.IoError } {
-    migrate()?
-    match cmd {
-        .Snap(path) => snap(path)?
-        .Diff { from, to, top, min, json } => {
-            let floor = try { parse_size(min)? } catch { std.Malformed { .. } => fail .Msg("'$min' is not a size; try 50M") }
-            diff(from, to, top, floor, json)?
+fn data_folder() -> str needs { std.sys.Env } fails { Oops } {
+    let .Some(h) = std.sys.Env.var("HOME") else { fail .Msg("HOME is not set; set GREW_DB instead") }
+    "$h/.local/share/grew"
+}
+
+fn db_path() -> str needs { std.sys.Env } fails { Oops } {
+    if std.sys.Env.var("GREW_DB") is .Some(p) { p.clone() } else { "${data_folder()?}/grew.db" }
+}
+
+fn uninstall(yes: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Oops, std.sys.IoError } {
+    let db = db_path()?
+    let program = std.path.resolve(std.sys.Process.self_path()?)?
+    let brewed = program.contains("/Cellar/")
+    let targets: Vec<str> = []
+    for p in [db.clone(), "$db-wal", "$db-shm"] { if std.sys.Fs.exists(p)? { targets.push(p.clone()) } }
+    if !brewed { targets.push(program.clone()) }
+    if !targets.is_empty() {
+        say("This deletes:\n")?
+        for p in targets { say("  $p\n")? }
+        if !yes {
+            if !std.sys.Stdio.is_tty(0) { fail .Msg("nothing was deleted; add --yes to delete without being asked") }
+            say("Continue? [y/N] ")?
+            let answer = std.bytes.Bytes.new()
+            let _ = std.sys.Stdio.read_in(mut answer)?
+            let word = std.text.from_utf8_lossy(answer.view_of()).trim().clone()
+            if word != "y" && word != "Y" && word != "yes" { say("Nothing was deleted.\n")?; return }
         }
-        .List => list()?
+        for p in targets { std.sys.Fs.remove(p)? }
+        // Fails when something else is in the folder, which is then left alone.
+        if std.sys.Env.var("GREW_DB").is_none() { let _ = try std.sys.Fs.remove(data_folder()?) }
     }
-}
-
-fn db_path() -> str needs { std.sys.Env, std.sys.Fs } fails { Oops, std.sys.IoError } {
-    if std.sys.Env.var("GREW_DB") is .Some(p) { return p.clone() }
-    let .Some(home) = std.sys.Env.var("HOME") else { fail .Msg("HOME is not set; set GREW_DB instead") }
-    std.sys.Fs.make_dir_all("$home/.local/share/grew")?
-    "$home/.local/share/grew/grew.db"
+    say(if brewed { "Saved runs are gone. To remove the program, run: brew uninstall grew\n" } else { "grew is uninstalled.\n" })?
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks } {
-        let cmd = try { cli.parse<Cmd>(std.os.args())? } catch { u => return cli.report(move u) }
+        let a = try { cli.parse<Args>(std.os.args())? } catch { u => return cli.report(move u) }
         try {
-            provide { sql.sqlite.Open(db_path()?, trusted: true) } { run(cmd)? }
+            if a.uninstall { uninstall(a.yes)?; return 0 }
+            let db = db_path()?
+            if std.sys.Env.var("GREW_DB").is_none() { std.sys.Fs.make_dir_all(data_folder()?)? }
+            provide { sql.sqlite.Open(db, trusted: true) } {
+                migrate()?
+                if a.list { list()? } else { measure(a)? }
+            }
             0
         } catch {
             Oops.Msg { text } => { std.sys.Stdio.eprintln("grew: $text"); 1 }

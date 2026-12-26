@@ -1,0 +1,48 @@
+namespace grew
+
+fn row(path: str, status: Status, delta: i64, now: u64) -> Row { Row { path: path.clone(), status, delta, now } }
+
+test "paths use ~ only inside the home folder" {
+    assert show_path("/home/you", "", "/home/you") == "~"
+    assert show_path("/home/you", "a/b", "/home/you") == "~/a/b"
+    assert show_path("/home/younger", "a", "/home/you") == "/home/younger/a"
+    assert show_path("/", "usr", "/home/you") == "/usr"
+}
+
+test "the first report lists only the top level, biggest first" {
+    let s = Scan { entries: [
+        Entry { path: "a", is_dir: true, bytes: 5_000_000 },
+        Entry { path: "a/x", is_dir: false, bytes: 5_000_000 },
+        Entry { path: "b", is_dir: true, bytes: 9_000_000 },
+        Entry { path: "", is_dir: true, bytes: 14_000_000 },
+    ], total: 14_000_000, files: 2, dirs: 3, unreadable: 0 }
+    assert first_report("/h", "/h", s) == """
+        ~ is using 14.0 MB in 2 files.
+
+        Biggest right now
+             9.0 MB  ~/b
+             5.0 MB  ~/a
+
+        Saved. Run the same command again later to see what changed.
+
+        """
+}
+
+test "a change report splits growth from shrinkage" {
+    let rows: Vec<Row> = [row("new.bin", .New, 90_000_000, 90_000_000), row("old.bin", .Gone, -30_000_000, 0), row("lib", .Changed, 20_000_000, 50_000_000), row("", .Rest, 1_000_000, 0)]
+    let c = Change { before: 100_000_000, after: 181_000_000, age: "3 days ago", date: "2026-12-20 09:15" }
+    assert change_report("/h", "/h", c, rows, 20, 10_000_000) == """
+        ~ is using 181.0 MB, 81.0 MB more than 3 days ago (2026-12-20 09:15).
+
+        Grew
+           +90.0 MB  ~/new.bin  (new)
+           +20.0 MB  ~/lib  (now 50.0 MB)
+
+        Shrank
+           -30.0 MB  ~/old.bin  (deleted)
+
+        Everything else: +1.0 MB
+
+        """
+    assert change_report("/h", "/h", c, rows, 1, 10_000_000).contains("2 more changes not shown. Use --top 3")
+}

@@ -1,0 +1,66 @@
+namespace grew
+
+const HOUR: i64 = 3_600_000_000_000
+const DAY: i64 = 24 * HOUR
+
+/// How far back to look for the snapshot to compare with.
+@derive(Eq, Show)
+pub enum Since { LastTime, Ago { ns: i64 }, On { date: str } }
+
+/// Reads `12h`, `7d`, `2w` or `2026-12-20`.
+pub fn parse_since(text: str) -> Since fails { std.Malformed } {
+    let s = text.trim()
+    if s.len() == 10 {
+        let _ = std.time.parse_date(s)?
+        return .On(s.clone())
+    }
+    if s.len() < 2 { fail std.Malformed { at: 0 } }
+    let last = s.byte(s.len() - 1)
+    let unit = if last == 'h' { HOUR } else if last == 'd' { DAY } else if last == 'w' { 7 * DAY } else { fail std.Malformed { at: s.len() - 1 } }
+    let n = try { std.num.parse_u64(s[0..s.len() - 1])? } catch { _ => fail std.Malformed { at: 0 } }
+    if n > 10_000 { fail std.Malformed { at: 0 } }
+    .Ago(n.to_i64() * unit)
+}
+
+pub struct Taken { pub id: i64, pub at: i64, pub date: str }
+
+/// The snapshot to compare with, from `all` in the order taken: the newest one old enough, or the
+/// oldest when none is. `None` only when there are no snapshots.
+pub fn pick_base(all: Vec<Taken>, since: Since, now: i64) -> Option<i64> {
+    if all.is_empty() { return .None }
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        let old_enough = match since {
+            .LastTime => true
+            .Ago(ns) => all[i].at <= now - ns
+            .On(date) => all[i].date <= date
+        }
+        if old_enough { return .Some(all[i].id) }
+    }
+    .Some(all[0].id)
+}
+
+/// Snapshots to delete, from `all` in the order taken. Keeps everything from the last two days,
+/// then the first of each day for 60 days, then the first of each week for a year.
+pub fn stale(all: Vec<Taken>, now: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let seen: Set<i64> = Set.new()
+    for t in all {
+        let age = now - t.at
+        if age < 2 * DAY { continue }
+        if age > 366 * DAY { out.push(t.id); continue }
+        // Negative keys are weeks, so a week never matches a day.
+        let key = if age < 60 * DAY { t.at / DAY } else { -(t.at / (7 * DAY)) }
+        if !seen.insert(key) { out.push(t.id) }
+    }
+    out
+}
+
+pub fn show_age(ns: i64) -> str {
+    let (n, unit) = if ns < HOUR / 60 { return "a moment ago" }
+        else if ns < HOUR { (ns / (HOUR / 60), "minute") }
+        else if ns < DAY { (ns / HOUR, "hour") }
+        else { (ns / DAY, "day") }
+    if n == 1 { "1 $unit ago" } else { "$n ${unit}s ago" }
+}

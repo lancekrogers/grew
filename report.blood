@@ -1,0 +1,65 @@
+namespace grew
+
+/// Paths as people write them, with `~` for the home folder.
+pub fn show_path(root: str, path: str, home: str) -> str {
+    let full = if path.is_empty() { root.clone() } else if root == "/" { "/$path" } else { "$root/$path" }
+    if home.len() < 2 { return full }
+    if full == home { return "~" }
+    if full.starts_with("$home/") { "~${full[home.len()..full.len()]}" } else { full }
+}
+
+pub fn show_count(n: u64, one: str) -> str {
+    if n == 1 { return "1 $one" }
+    if n >= 1_000_000 { return "${n / 1_000_000}.${n / 100_000 % 10} million ${one}s" }
+    "$n ${one}s"
+}
+
+priv fn line(amount: str, path: str, note: str) -> str { "${pad_left(amount, 11)}  $path$note\n" }
+
+/// The first run has nothing to compare with, so it shows what is big.
+pub fn first_report(root: str, home: str, s: Scan) -> str {
+    let out = "${show_path(root, "", home)} is using ${show_size(s.total)} in ${show_count(s.files, "file")}.\n"
+    let top: Vec<(u64, str)> = []
+    for e in s.entries {
+        if !e.path.is_empty() && parent_path(e.path) is .Some(up) { if up.is_empty() { top.push((e.bytes, e.path.clone())) } }
+    }
+    top.sort_by { a, b => b.0.cmp(a.0) }
+    if !top.is_empty() { out.push("\nBiggest right now\n") }
+    for i in 0..top.len() {
+        if i == 10 { break }
+        out.push(line(show_size(top[i].0), show_path(root, top[i].1, home), ""))
+    }
+    out.push("\nSaved. Run the same command again later to see what changed.\n")
+    out
+}
+
+pub struct Change { pub before: u64, pub after: u64, pub age: str, pub date: str }
+
+pub fn change_report(root: str, home: str, c: Change, rows: Vec<Row>, top: u64, min: u64) -> str {
+    let place = show_path(root, "", home)
+    let how = if c.after > c.before { "${show_size(c.after - c.before)} more than" }
+        else if c.after < c.before { "${show_size(c.before - c.after)} less than" }
+        else { "the same as" }
+    let out = "$place is using ${show_size(c.after)}, $how ${c.age} (${c.date}).\n"
+    let rest: i64 = 0
+    let shown: u64 = 0
+    let grew = ""
+    let shrank = ""
+    let named: u64 = 0
+    for r in rows {
+        if r.status == .Rest { rest = r.delta; continue }
+        named += 1
+        if shown == top { continue }
+        shown += 1
+        let note = match r.status { .New => "  (new)", .Gone => "  (deleted)", _ => "  (now ${show_size(r.now)})" }
+        let text = line(show_delta(r.delta), show_path(root, r.path, home), note)
+        if r.delta < 0 { shrank.push(text) } else { grew.push(text) }
+    }
+    if !grew.is_empty() { out.push("\nGrew\n$grew") }
+    if !shrank.is_empty() { out.push("\nShrank\n$shrank") }
+    if rows.is_empty() { out.push("\nNothing changed.\n"); return out }
+    if named == 0 { out.push("\nNo single change of ${show_size(min)} or more. Use --min 1M to see smaller ones.\n") }
+    if named > shown { out.push("\n${show_count(named - shown, "more change")} not shown. Use --top $named to see them all.\n") }
+    if named > 0 && rest != 0 { out.push("\nEverything else: ${show_delta(rest)}\n") }
+    out
+}
