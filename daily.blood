@@ -6,12 +6,12 @@ const MARK: str = "# added by grew, removed by: grew --daily off"
 ///
 /// A terminal starts the run, not launchd or cron, because macOS gives it the terminal's access to
 /// folders such as Documents. A scheduled job would have to ask for each one again.
-pub fn startup_file(shell: str, home: str, zdotdir: Option<str>, macos: bool) -> Option<(str, str)> {
+pub fn startup_file(shell: str, home: str, zdotdir: Option<str>, config: Option<str>, macos: bool) -> Option<(str, str)> {
     let sh = "if command -v grew >/dev/null 2>&1; then (nice grew --background </dev/null >/dev/null 2>&1 &); fi $MARK"
     if shell.ends_with("/zsh") { return .Some(("${zdotdir ?? home}/.zshrc", sh)) }
     if shell.ends_with("/bash") { return .Some((if macos { "$home/.bash_profile" } else { "$home/.bashrc" }, sh)) }
     if shell.ends_with("/fish") {
-        return .Some(("$home/.config/fish/config.fish", "if command -q grew; nice grew --background </dev/null >/dev/null 2>&1 & disown; end $MARK"))
+        return .Some(("${config ?? "$home/.config"}/fish/config.fish", "if command -q grew; nice grew --background </dev/null >/dev/null 2>&1 & disown; end $MARK"))
     }
     .None
 }

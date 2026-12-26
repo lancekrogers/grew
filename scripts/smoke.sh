@@ -7,6 +7,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"
 unset GREW_DB
+# Moved from their defaults, as some people have them.
+export ZDOTDIR="$HOME/zsh" XDG_CONFIG_HOME="$HOME/conf"
+mkdir -p "$ZDOTDIR" "$XDG_CONFIG_HOME/fish"
 mkdir -p "$HOME/bin" "$HOME/work"
 cp "$src" "$HOME/bin/grew"
 grew="$HOME/bin/grew"
@@ -32,10 +35,10 @@ expect "there is no folder called" "$grew" nope
 for sh in ${GREW_SHELLS:-bash}; do
     path=$(command -v "$sh")
     case "$sh $(uname -s)" in
-        zsh*) rc="$HOME/.zshrc" ;;
+        zsh*) rc="$ZDOTDIR/.zshrc" ;;
         "bash Darwin") rc="$HOME/.bash_profile" ;;
         bash*) rc="$HOME/.bashrc" ;;
-        fish*) rc="$HOME/.config/fish/config.fish"; mkdir -p "$HOME/.config/fish" ;;
+        fish*) rc="$XDG_CONFIG_HOME/fish/config.fish" ;;
     esac
     { echo "export PATH=\"$HOME/bin:/usr/bin:/bin\""; echo "# mine"; } >"$rc"
     cp "$rc" "$tmp/rc.before"

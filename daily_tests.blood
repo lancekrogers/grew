@@ -1,7 +1,7 @@
 namespace grew
 
 test "adding and removing the startup line leaves the file as it was" {
-    let .Some(z) = startup_file("/bin/zsh", "/h", .None, true) else { assert false; return }
+    let .Some(z) = startup_file("/bin/zsh", "/h", .None, .None, true) else { assert false; return }
     assert z.0 == "/h/.zshrc"
     for text in ["", "alias a=b\n", "# one\r\n\n\nexport X='ü'\n"] {
         let added = with_line(text, z.1)
@@ -14,9 +14,10 @@ test "adding and removing the startup line leaves the file as it was" {
 }
 
 test "each shell has its own startup file" {
-    assert startup_file("/bin/zsh", "/h", .Some("/z"), true) is .Some(f) && f.0 == "/z/.zshrc"
-    assert startup_file("/bin/bash", "/h", .None, true) is .Some(f) && f.0 == "/h/.bash_profile"
-    assert startup_file("/usr/bin/bash", "/h", .None, false) is .Some(f) && f.0 == "/h/.bashrc"
-    assert startup_file("/usr/bin/fish", "/h", .None, false) is .Some(f) && f.0 == "/h/.config/fish/config.fish"
-    assert startup_file("/bin/tcsh", "/h", .None, true).is_none()
+    assert startup_file("/bin/zsh", "/h", .Some("/z"), .None, true) is .Some(f) && f.0 == "/z/.zshrc"
+    assert startup_file("/bin/bash", "/h", .None, .None, true) is .Some(f) && f.0 == "/h/.bash_profile"
+    assert startup_file("/usr/bin/bash", "/h", .None, .None, false) is .Some(f) && f.0 == "/h/.bashrc"
+    assert startup_file("/usr/bin/fish", "/h", .None, .None, false) is .Some(f) && f.0 == "/h/.config/fish/config.fish"
+    assert startup_file("/usr/bin/fish", "/h", .None, .Some("/c"), false) is .Some(f) && f.0 == "/c/fish/config.fish"
+    assert startup_file("/bin/tcsh", "/h", .None, .None, true).is_none()
 }

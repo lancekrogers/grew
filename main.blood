@@ -133,10 +133,15 @@ fn list() needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock 
     for r in roots { say("  ${show_path(r, "", home())}\n")? }
 }
 
+/// An environment variable, or `None` when it is unset or empty.
+fn env(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { return .Some(v.clone()) } }
+    .None
+}
+
 /// The startup file of the user's shell and grew's line for it.
 fn startup() -> Option<(str, str)> needs { std.sys.Env } {
-    let zdotdir: Option<str> = if std.sys.Env.var("ZDOTDIR") is .Some(z) { .Some(z.clone()) } else { .None }
-    startup_file(std.sys.Env.var("SHELL") ?? "", std.sys.Env.var("HOME") ?? "", zdotdir, !std.os.linux())
+    startup_file(std.sys.Env.var("SHELL") ?? "", std.sys.Env.var("HOME") ?? "", env("ZDOTDIR"), env("XDG_CONFIG_HOME"), !std.os.linux())
 }
 
 /// Puts grew's line in a startup file, or takes it out when `add` is `None`. Follows a symlink to
@@ -160,7 +165,8 @@ fn remove_startup_lines() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { 
     let changed: Vec<str> = []
     let h = std.sys.Env.var("HOME") ?? ""
     let files: Vec<str> = ["$h/.zshrc", "$h/.bash_profile", "$h/.bashrc", "$h/.config/fish/config.fish"]
-    if std.sys.Env.var("ZDOTDIR") is .Some(z) { files.push("$z/.zshrc") }
+    if env("ZDOTDIR") is .Some(z) { files.push("$z/.zshrc") }
+    if env("XDG_CONFIG_HOME") is .Some(c) { files.push("$c/fish/config.fish") }
     for f in files {
         if std.sys.Fs.exists(f)? && edit(f, .None)? { changed.push(f.clone()) }
     }
