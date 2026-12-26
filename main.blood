@@ -1,15 +1,19 @@
 namespace grew
 
+@derive(cli.Value, Eq)
+enum Switch { On, Off }
+
 /// See what grew on your disk
 @derive(cli.Command)
-@cli.Command(name: "grew", version: "0.1.0", after_help: """
+@cli.Command(name: "grew", version: "0.2.0", after_help: """
     Examples:
       grew                what changed in your home folder since last time
       grew ~/projects     the same for another folder
       grew --since 7d     what changed in the last week
 
     Each run measures the folder, compares it with an earlier run and saves the result.
-    Nothing runs in the background. Press Ctrl-C to stop a run; nothing is saved.
+    Press Ctrl-C to stop a run; nothing is saved. Nothing runs by itself unless you turn
+    on --daily, which measures quietly when you open a terminal, at most once a day.
     """)
 struct Args {
     @cli.Command(positional: true, help: "Folder to measure (default: your home folder)")
@@ -24,6 +28,10 @@ struct Args {
     json: bool,
     @cli.Command(help: "List earlier runs")
     list: bool,
+    @cli.Command(value_name: "on|off", help: "Measure once a day by itself")
+    daily: Option<Switch>,
+    @cli.Command(hidden: true, help: "The daily run")
+    background: bool,
     @cli.Command(help: "Remove grew and everything it saved")
     uninstall: bool,
     @cli.Command(help: "With --uninstall, don't ask first")
@@ -64,7 +72,7 @@ fn status_word(s: Status) -> str {
 
 fn history(root: str) -> Vec<Taken> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let out: Vec<Taken> = []
-    for s in snaps()? { if s.root == root { out.push(Taken { id: s.id, at: s.taken_at, date: when(s.taken_at, "%Y-%m-%d") }) } }
+    for s in snaps()? { if s.root == root { out.push(Taken { id: s.id, at: s.taken_at, date: when(s.taken_at, "%Y-%m-%d"), auto: s.auto }) } }
     out
 }
 
@@ -77,7 +85,7 @@ fn measure(a: Args) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
     let asked = a.folder ?? (std.sys.Env.var("HOME") ?? "/")
     let root = std.path.resolve(asked)?
     status("Measuring ${show_path(root, "", home())} ... a big folder can take a minute")
-    let s = try { scan(root)? } catch {
+    let s = try { scan(root, 8)? } catch {
         std.os.Errno { code } => {
             status("")
             fail .Msg(if code == std.os.ENOENT { "there is no folder called '$asked'. Run plain `grew`, or see `grew --help`" }
@@ -90,7 +98,7 @@ fn measure(a: Args) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
     let earlier = history(root)?
     let base: Option<Snap> = if pick_base(earlier, since, now) is .Some(id) { find_snap(id)? } else { .None }
     let old: Vec<Entry> = if base is .Some(b) { entries(b.id)? } else { [] }
-    let _ = save(root, now, s)?
+    let _ = save(root, now, s, false)?
     forget(stale(history(root)?, now))?
     status("")
     let rows: Vec<Row> = if base.is_some() { compare(old, s.entries, floor) } else { [] }
@@ -109,7 +117,7 @@ fn measure(a: Args) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
         say(change_report(root, home(), c, rows, a.top, floor))?
         if s.unreadable != b.unreadable { skipped = s.unreadable }
     } else {
-        say(first_report(root, home(), s))?
+        say(first_report(root, home(), s, !daily_roots()?.is_empty()))?
         skipped = s.unreadable
     }
     if skipped > 0 { say("Note: ${show_count(skipped, "item")} couldn't be read, so what's inside isn't counted.\n")? }
@@ -118,7 +126,73 @@ fn measure(a: Args) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
 fn list() needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
     let all = snaps()?
     if all.is_empty() { say("No runs yet. Run `grew` to make the first one.\n")? }
-    for s in all { say("${when(s.taken_at, "%Y-%m-%d %H:%M")}  ${pad_left(show_size(s.total), 10)}  ${show_path(s.root, "", home())}\n")? }
+    for s in all { say("${when(s.taken_at, "%Y-%m-%d %H:%M")}  ${pad_left(show_size(s.total), 10)}  ${show_path(s.root, "", home())}${if s.auto { "  (daily)" } else { "" }}\n")? }
+    let roots = daily_roots()?
+    if roots.is_empty() { say("\nDaily runs are off. To turn them on, run: grew --daily on\n")?; return }
+    say("\nDaily runs are on for:\n")?
+    for r in roots { say("  ${show_path(r, "", home())}\n")? }
+}
+
+/// The startup file of the user's shell and grew's line for it.
+fn startup() -> Option<(str, str)> needs { std.sys.Env } {
+    let zdotdir: Option<str> = if std.sys.Env.var("ZDOTDIR") is .Some(z) { .Some(z.clone()) } else { .None }
+    startup_file(std.sys.Env.var("SHELL") ?? "", std.sys.Env.var("HOME") ?? "", zdotdir, !std.os.linux())
+}
+
+/// Puts grew's line in a startup file, or takes it out when `add` is `None`. Follows a symlink to
+/// the real file, and writes only when the text changes.
+fn edit(path: str, add: Option<str>) -> bool needs { std.sys.Fs } fails { Oops, std.sys.IoError } {
+    let real = std.path.resolve(path)?
+    let old = if std.sys.Fs.exists(real)? {
+        try { std.sys.Fs.read_text(real)? } catch {
+            std.Malformed { .. } => fail .Msg("$path is not plain text, so it was left alone")
+            std.sys.IoError { path: at, kind } => fail std.sys.IoError { path: at, kind }
+        }
+    } else { "" }
+    let new = if add is .Some(one) { with_line(old, one) } else { without_line(old) }
+    if new == old { return false }
+    std.sys.write_text(real, new)?
+    true
+}
+
+/// Checks every shell's file, since the user may have switched shells since turning it on.
+fn remove_startup_lines() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Oops, std.sys.IoError } {
+    let changed: Vec<str> = []
+    let h = std.sys.Env.var("HOME") ?? ""
+    let files: Vec<str> = ["$h/.zshrc", "$h/.bash_profile", "$h/.bashrc", "$h/.config/fish/config.fish"]
+    if std.sys.Env.var("ZDOTDIR") is .Some(z) { files.push("$z/.zshrc") }
+    for f in files {
+        if std.sys.Fs.exists(f)? && edit(f, .None)? { changed.push(f.clone()) }
+    }
+    changed
+}
+
+fn daily(on: Switch, folder: Option<str>) needs { sql.Db, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Oops, sql.Error, std.sys.IoError } {
+    if on == .Off {
+        for f in remove_startup_lines()? { say("Removed grew's line from ${show_path(f, "", home())}\n")? }
+        daily_clear()?
+        say("Daily runs are off. Your earlier runs are kept.\n")?
+        return
+    }
+    let asked = folder ?? (std.sys.Env.var("HOME") ?? "/")
+    let root = std.path.resolve(asked)?
+    if !std.sys.Fs.exists(root)? { fail .Msg("there is no folder called '$asked'") }
+    let .Some(s) = startup() else { fail .Msg("daily runs need zsh, bash or fish. In another shell, run `grew` from its startup file or from cron") }
+    let added = edit(s.0, .Some(s.1.clone()))?
+    daily_add(root)?
+    if added { say("Added a line to ${show_path(s.0, "", home())}\n")? }
+    say("Daily runs are on for ${show_path(root, "", home())}. When you open a terminal, grew measures it quietly, at most once a day.\nTo turn this off, run: grew --daily off\n")?
+}
+
+/// The daily run: prints nothing, and uses two threads to stay out of the way.
+fn background() needs { sql.Db, std.sys.Env, std.sys.Clock, std.os.Libc, walk.DarwinBulkSys, std.tasks.Tasks } fails { sql.Error } {
+    for root in daily_roots()? {
+        let now = std.sys.Clock.wall().ns
+        if !daily_claim(root, now)? { continue }
+        let s = try { scan(root, 2)? } catch { std.os.Errno { .. } => continue }
+        let _ = save(root, std.sys.Clock.wall().ns, s, true)?
+        forget(stale(history(root)?, now))?
+    }
 }
 
 fn data_folder() -> str needs { std.sys.Env } fails { Oops } {
@@ -140,6 +214,7 @@ fn uninstall(yes: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.
     if !targets.is_empty() {
         say("This deletes:\n")?
         for p in targets { say("  $p\n")? }
+        say("and grew's line in your shell's startup file, if daily runs are on.\n")?
         if !yes {
             if !std.sys.Stdio.is_tty(0) { fail .Msg("nothing was deleted; add --yes to delete without being asked") }
             say("Continue? [y/N] ")?
@@ -148,6 +223,7 @@ fn uninstall(yes: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.
             let word = std.text.from_utf8_lossy(answer.view_of()).trim().clone()
             if word != "y" && word != "Y" && word != "yes" { say("Nothing was deleted.\n")?; return }
         }
+        let _ = remove_startup_lines()?
         for p in targets { std.sys.Fs.remove(p)? }
         // Fails when something else is in the folder, which is then left alone.
         if std.sys.Env.var("GREW_DB").is_none() { let _ = try std.sys.Fs.remove(data_folder()?) }
@@ -164,7 +240,7 @@ pub fn main() -> u8 {
             if std.sys.Env.var("GREW_DB").is_none() { std.sys.Fs.make_dir_all(data_folder()?)? }
             provide { sql.sqlite.Open(db, trusted: true) } {
                 migrate()?
-                if a.list { list()? } else { measure(a)? }
+                if a.background { background()? } else if a.list { list()? } else if a.daily is .Some(on) { daily(on, a.folder)? } else { measure(a)? }
             }
             0
         } catch {

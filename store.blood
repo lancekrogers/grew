@@ -9,6 +9,7 @@ pub struct Snap {
     pub files: u64
     pub dirs: u64
     pub unreadable: u64
+    pub auto: bool
 }
 
 @derive(sql.Row)
@@ -32,13 +33,17 @@ pub fn migrate() needs { sql.Db } fails { sql.Error } {
             );
             CREATE INDEX entry_snap ON entry(snap_id);
             """ },
+        sql.Migration { version: 2, name: "daily runs", up: """
+            ALTER TABLE snap ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+            CREATE TABLE daily(root TEXT PRIMARY KEY, claimed_at INTEGER NOT NULL);
+            """ },
     ])?
 }
 
 /// Saves a scan in one transaction, so an interrupted save leaves no partial snapshot.
-pub fn save(root: str, taken_at: i64, s: Scan) -> i64 needs { sql.Db } fails { sql.Error } {
+pub fn save(root: str, taken_at: i64, s: Scan, auto: bool) -> i64 needs { sql.Db } fails { sql.Error } {
     sql.tx_write { mut tx =>
-        let id = tx.scalar<i64>(sql"INSERT INTO snap(taken_at, root, total, files, dirs, unreadable) VALUES($taken_at, $root, ${s.total}, ${s.files}, ${s.dirs}, ${s.unreadable}) RETURNING id")?
+        let id = tx.scalar<i64>(sql"INSERT INTO snap(taken_at, root, total, files, dirs, unreadable, auto) VALUES($taken_at, $root, ${s.total}, ${s.files}, ${s.dirs}, ${s.unreadable}, $auto) RETURNING id")?
         for e in s.entries {
             let _ = tx.exec(sql"INSERT INTO entry(snap_id, path, is_dir, bytes) VALUES($id, ${e.path}, ${e.is_dir}, ${e.bytes})")?
         }
@@ -48,11 +53,11 @@ pub fn save(root: str, taken_at: i64, s: Scan) -> i64 needs { sql.Db } fails { s
 
 /// Every snapshot, in the order taken.
 pub fn snaps() -> Vec<Snap> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, taken_at, root, total, files, dirs, unreadable FROM snap ORDER BY id".query_as<Snap>()?
+    sql"SELECT id, taken_at, root, total, files, dirs, unreadable, auto FROM snap ORDER BY id".query_as<Snap>()?
 }
 
 pub fn find_snap(id: i64) -> Option<Snap> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT id, taken_at, root, total, files, dirs, unreadable FROM snap WHERE id = $id".query_opt<Snap>()?
+    sql"SELECT id, taken_at, root, total, files, dirs, unreadable, auto FROM snap WHERE id = $id".query_opt<Snap>()?
 }
 
 pub fn entries(id: i64) -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
@@ -70,5 +75,33 @@ pub fn forget(ids: Vec<i64>) needs { sql.Db } fails { sql.Error } {
             let _ = tx.exec(sql"DELETE FROM entry WHERE snap_id = $id")?
             let _ = tx.exec(sql"DELETE FROM snap WHERE id = $id")?
         }
+    }?
+}
+
+@derive(sql.Row)
+struct RootRow { root: str }
+
+/// Folders measured once a day.
+pub fn daily_roots() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for r in sql"SELECT root FROM daily ORDER BY root".query_as<RootRow>()? { out.push(r.root.clone()) }
+    out
+}
+
+pub fn daily_add(root: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx => let _ = tx.exec(sql"INSERT OR IGNORE INTO daily(root, claimed_at) VALUES($root, 0)")? }?
+}
+
+pub fn daily_clear() needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx => let _ = tx.exec(sql"DELETE FROM daily")? }?
+}
+
+/// Whether the caller should measure `root` now. Several terminals can open at once, so the first
+/// to ask gets it and the others are refused for an hour.
+pub fn daily_claim(root: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let recent = now - 20 * HOUR
+    let tried = now - HOUR
+    sql.tx_write { mut tx =>
+        tx.exec(sql"UPDATE daily SET claimed_at = $now WHERE root = $root AND claimed_at < $tried AND NOT EXISTS (SELECT 1 FROM snap WHERE root = $root AND taken_at > $recent)")? > 0
     }?
 }

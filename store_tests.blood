@@ -7,7 +7,7 @@ fn scan_of(total: u64) -> Scan {
 test "a saved snapshot reads back" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         migrate()?
-        let id = save("/r", 5, scan_of(2_000_000))?
+        let id = save("/r", 5, scan_of(2_000_000), false)?
         let got = entries(id)?
         assert got.len() == 2
         assert got == scan_of(2_000_000).entries
@@ -18,10 +18,29 @@ test "a saved snapshot reads back" {
 test "forgetting a snapshot leaves the others" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         migrate()?
-        let a = save("/r", 1, scan_of(2_000_000))?
-        let b = save("/r", 2, scan_of(2_000_000))?
+        let a = save("/r", 1, scan_of(2_000_000), false)?
+        let b = save("/r", 2, scan_of(2_000_000), false)?
         forget([a])?
         assert snaps()?.len() == 1 && snaps()?[0].id == b
         assert entries(a)?.is_empty() && entries(b)?.len() == 2
+    }
+}
+
+test "only one terminal gets the daily run" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let now = 1000 * HOUR
+        assert !daily_claim("/r", now)?
+        daily_add("/r")?
+        daily_add("/r")?
+        assert daily_roots()? == ["/r"]
+        assert daily_claim("/r", now)?
+        assert !daily_claim("/r", now + 1)?
+        assert daily_claim("/r", now + 2 * HOUR)?
+        let _ = save("/r", now + 2 * HOUR, scan_of(1), true)?
+        assert !daily_claim("/r", now + 10 * HOUR)?
+        assert daily_claim("/r", now + 23 * HOUR)?
+        daily_clear()?
+        assert daily_roots()?.is_empty()
     }
 }

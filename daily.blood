@@ -1,0 +1,39 @@
+namespace grew
+
+const MARK: str = "# added by grew, removed by: grew --daily off"
+
+/// Which file a new terminal reads, and the line to put in it. `None` for shells not listed here.
+///
+/// A terminal starts the run, not launchd or cron, because macOS gives it the terminal's access to
+/// folders such as Documents. A scheduled job would have to ask for each one again.
+pub fn startup_file(shell: str, home: str, zdotdir: Option<str>, macos: bool) -> Option<(str, str)> {
+    let sh = "if command -v grew >/dev/null 2>&1; then (nice grew --background </dev/null >/dev/null 2>&1 &); fi $MARK"
+    if shell.ends_with("/zsh") { return .Some(("${zdotdir ?? home}/.zshrc", sh)) }
+    if shell.ends_with("/bash") { return .Some((if macos { "$home/.bash_profile" } else { "$home/.bashrc" }, sh)) }
+    if shell.ends_with("/fish") {
+        return .Some(("$home/.config/fish/config.fish", "if command -q grew; nice grew --background </dev/null >/dev/null 2>&1 & disown; end $MARK"))
+    }
+    .None
+}
+
+pub fn with_line(text: str, new_line: str) -> str {
+    let out = without_line(text)
+    if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+    out.push("$new_line\n")
+    out
+}
+
+/// Drops only the line grew added and leaves every other byte alone.
+pub fn without_line(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    while from < text.len() {
+        let to = from
+        while to < text.len() && text.byte(to) != '\n' { to += 1 }
+        if to < text.len() { to += 1 }
+        let one = text[from..to]
+        if !one.contains(MARK) { out.push(one) }
+        from = to
+    }
+    out
+}

@@ -1,9 +1,10 @@
 namespace grew
 
-const HOUR: i64 = 3_600_000_000_000
+pub const HOUR: i64 = 3_600_000_000_000
 const DAY: i64 = 24 * HOUR
 
-/// How far back to look for the snapshot to compare with.
+/// How far back to look for the snapshot to compare with. `LastTime` is the last run someone looked
+/// at, not a daily one.
 @derive(Eq, Show)
 pub enum Since { LastTime, Ago { ns: i64 }, On { date: str } }
 
@@ -22,7 +23,7 @@ pub fn parse_since(text: str) -> Since fails { std.Malformed } {
     .Ago(n.to_i64() * unit)
 }
 
-pub struct Taken { pub id: i64, pub at: i64, pub date: str }
+pub struct Taken { pub id: i64, pub at: i64, pub date: str, pub auto: bool }
 
 /// The snapshot to compare with, from `all` in the order taken: the newest one old enough, or the
 /// oldest when none is. `None` only when there are no snapshots.
@@ -32,7 +33,7 @@ pub fn pick_base(all: Vec<Taken>, since: Since, now: i64) -> Option<i64> {
     while i > 0 {
         i -= 1
         let old_enough = match since {
-            .LastTime => true
+            .LastTime => !all[i].auto
             .Ago(ns) => all[i].at <= now - ns
             .On(date) => all[i].date <= date
         }
@@ -42,11 +43,15 @@ pub fn pick_base(all: Vec<Taken>, since: Since, now: i64) -> Option<i64> {
 }
 
 /// Snapshots to delete, from `all` in the order taken. Keeps everything from the last two days,
-/// then the first of each day for 60 days, then the first of each week for a year.
+/// then the first of each day for 60 days, then the first of each week for a year. The last run
+/// someone looked at always stays.
 pub fn stale(all: Vec<Taken>, now: i64) -> Vec<i64> {
     let out: Vec<i64> = []
     let seen: Set<i64> = Set.new()
+    let looked: i64 = -1
+    for t in all { if !t.auto { looked = t.id } }
     for t in all {
+        if t.id == looked { continue }
         let age = now - t.at
         if age < 2 * DAY { continue }
         if age > 366 * DAY { out.push(t.id); continue }

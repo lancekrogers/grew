@@ -11,7 +11,7 @@
 
 **grew is a command-line tool for macOS and Linux that shows which files and folders used up your disk space between two points in time.** It's written in the [Blood programming language](https://blood-lang.org).
 
-Tools like `du` and `ncdu` show what is big. `grew` shows what changed since last time.
+`du` lists how big every folder is now. `grew` remembers the sizes and shows only what changed since you last looked. Both agree on the total.
 
 ```console
 $ grew
@@ -59,11 +59,23 @@ grew --list              # earlier runs
 grew --json              # for scripts
 ```
 
-`grew` can only compare with a time you ran it, so run it now and then.
+## Run it daily
+
+`grew` can only compare with a time it has measured. To have it measure by itself:
+
+```sh
+grew --daily on            # your home folder
+grew --daily on ~/projects # another folder as well
+grew --daily off           # stop
+```
+
+This adds one line to your shell's startup file (zsh, bash or fish). When you open a terminal, `grew` measures the folder quietly in the background, at most once a day, at low priority. Then, when your disk fills up, `grew --since 7d` already has the answer. Plain `grew` still compares with the last time you looked, not with a daily run.
+
+On a day you don't open a terminal, nothing is measured.
 
 ## Stop
 
-Nothing runs in the background, so there is nothing to turn off. To stop a run part way, press Ctrl-C. Nothing is saved.
+Press Ctrl-C to stop a run part way. Nothing is saved. Nothing runs by itself unless you turn on daily runs, and `grew --daily off` turns those off, removes the line it added and keeps your earlier runs.
 
 ## Uninstall
 
@@ -71,13 +83,13 @@ Nothing runs in the background, so there is nothing to turn off. To stop a run p
 grew --uninstall
 ```
 
-It lists what it will delete and asks first: the program and the sizes it saved. If you used Homebrew, run `brew uninstall grew` afterwards to remove the program itself.
+It lists what it will delete and asks first: the program, the sizes it saved, and its line in your startup file. If you used Homebrew, run `brew uninstall grew` afterwards to remove the program itself.
 
 ## What it saves
 
-`grew` only reads the folders it measures. It never changes or deletes your files, and it never uses the network. Sizes are kept in one file, `~/.local/share/grew/grew.db`. Set `GREW_DB` to keep it somewhere else.
+`grew` only reads the folders it measures. It never changes or deletes the files in them, and it never uses the network. Sizes are kept in one file, `~/.local/share/grew/grew.db`. Set `GREW_DB` to keep it somewhere else.
 
-Old runs thin out by themselves: every run is kept for two days, then one a day for 60 days, then one a week for a year.
+Old runs thin out by themselves: every run is kept for two days, then one a day for 60 days, then one a week for a year. The last run you looked at is always kept.
 
 ## How changes are counted
 
@@ -103,7 +115,7 @@ These are single runs on different folders, with the file system already cached 
 
 ## Written in Blood
 
-[Blood](https://github.com/anomalyco/blood) is a new systems programming language that compiles to native code. `grew` is about 1,100 lines of it, tests included, and a small example of a real Blood program:
+[Blood](https://github.com/anomalyco/blood) is a new systems programming language that compiles to native code. `grew` is about 1,300 lines of it, tests included, and a small example of a real Blood program:
 
 | File | What it shows |
 |---|---|

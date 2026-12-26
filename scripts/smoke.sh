@@ -27,8 +27,46 @@ expect '"total_before":null' "$grew" --json "$HOME/work"
 expect "Nothing changed." "$grew" "$HOME/work"
 expect "~/work" "$grew" --list
 expect "there is no folder called" "$grew" nope
+
+# Daily runs: ten terminals open at once, one of them measures, and turning it off undoes it all.
+for sh in ${GREW_SHELLS:-bash}; do
+    path=$(command -v "$sh")
+    case "$sh $(uname -s)" in
+        zsh*) rc="$HOME/.zshrc" ;;
+        "bash Darwin") rc="$HOME/.bash_profile" ;;
+        bash*) rc="$HOME/.bashrc" ;;
+        fish*) rc="$HOME/.config/fish/config.fish"; mkdir -p "$HOME/.config/fish" ;;
+    esac
+    { echo "export PATH=\"$HOME/bin:/usr/bin:/bin\""; echo "# mine"; } >"$rc"
+    cp "$rc" "$tmp/rc.before"
+    mkdir "$HOME/daily-$sh"
+    expect "Daily runs are on" env SHELL="$path" "$grew" --daily on "$HOME/daily-$sh"
+    expect "Daily runs are on" env SHELL="$path" "$grew" --daily on "$HOME/daily-$sh"
+    [ "$(grep -c 'added by grew' "$rc")" = 1 ]
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        case "$sh $(uname -s)" in
+            "bash Darwin") "$path" -lc true ;;
+            *) "$path" -ic true ;;
+        esac </dev/null >"$tmp/shell.out" 2>&1 &
+    done
+    wait
+    n=0
+    while ! "$grew" --list | grep -q "daily-$sh  (daily)"; do
+        n=$((n + 1))
+        if [ "$n" -gt 50 ]; then echo "the daily run did not happen in $sh" >&2; exit 1; fi
+        sleep 0.2
+    done
+    sleep 1
+    [ "$("$grew" --list | grep -c "daily-$sh  (daily)")" = 1 ]
+    expect "Daily runs are off" "$grew" --daily off
+    cmp "$rc" "$tmp/rc.before"
+    echo "ok: daily runs in $sh"
+done
+expect "Daily runs are on" env SHELL="$(command -v bash)" "$grew" --daily on
+
 expect "nothing was deleted" "$grew" --uninstall </dev/null
 test -e "$grew"
 expect "grew is uninstalled." "$grew" --uninstall --yes
 if [ -e "$grew" ] || [ -e "$HOME/.local/share/grew" ]; then echo "uninstall left files behind" >&2; exit 1; fi
+if grep -rq "added by grew" "$HOME"; then echo "uninstall left its startup line behind" >&2; exit 1; fi
 echo "ok: nothing left behind"

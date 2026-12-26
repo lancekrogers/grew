@@ -16,7 +16,7 @@ test "the first report lists only the top level, biggest first" {
         Entry { path: "b", is_dir: true, bytes: 9_000_000 },
         Entry { path: "", is_dir: true, bytes: 14_000_000 },
     ], total: 14_000_000, files: 2, dirs: 3, unreadable: 0 }
-    assert first_report("/h", "/h", s) == """
+    assert first_report("/h", "/h", s, true) == """
         ~ is using 14.0 MB in 2 files.
 
         Biggest right now

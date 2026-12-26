@@ -25,9 +25,9 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
           if [ "$RUNNER_OS" = macOS ]; then
-            brew install just
+            brew install just fish
           else
-            sudo apt-get update -qq && sudo apt-get install -y just
+            sudo apt-get update -qq && sudo apt-get install -y just zsh fish
           fi
       - run: shellcheck install.sh scripts/*.sh
         if: runner.os == 'Linux'
@@ -35,6 +35,8 @@ jobs:
       - run: just check
       - run: just build
       - name: Use it like a new user
+        env:
+          GREW_SHELLS: bash zsh fish
         run: sh scripts/smoke.sh bin/grew
       - name: Compare a total with du
         env:

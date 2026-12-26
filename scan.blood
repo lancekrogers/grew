@@ -154,8 +154,8 @@ priv fn work(q: std.sync.Mutex<Queue>, waiting: std.sync.Atomic<u64>, pending: s
     }
 }
 
-/// Measures everything under `root` that is on the same volume.
-pub fn scan(root: str) -> Scan needs { std.os.Libc, walk.DarwinBulkSys, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno } {
+/// Measures everything under `root` that is on the same volume, with up to `workers` threads.
+pub fn scan(root: str, workers: u64) -> Scan needs { std.os.Libc, walk.DarwinBulkSys, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno } {
     let probe = std.os.DirFd.open_dir_nofollow(root)?
     defer std.os.DirFd.close_quiet(move probe)
     let st = probe.borrow().fstat()?
@@ -166,7 +166,7 @@ pub fn scan(root: str) -> Scan needs { std.os.Libc, walk.DarwinBulkSys, std.sys.
     let pending = std.sync.Atomic.new<u64>(1)
     let next_id = std.sync.Atomic.new<u32>(1)
     let width = std.tasks.Tasks.width()
-    let parts = std.tasks.run_workers(if width > 8 { 8 } else { width }) { _ => work(q, waiting, pending, next_id, d) }
+    let parts = std.tasks.run_workers(if width > workers { workers } else { width }) { _ => work(q, waiting, pending, next_id, d) }
     let _ = std.sync.Mutex.into_inner(move q)
     gather(parts, next_id.load(.Relaxed).to_u64())
 }

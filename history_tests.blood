@@ -2,7 +2,9 @@ namespace grew
 
 const D: i64 = 86_400_000_000_000
 
-fn taken(id: i64, at: i64, date: str) -> Taken { Taken { id, at, date: date.clone() } }
+fn taken(id: i64, at: i64, date: str) -> Taken { Taken { id, at, date: date.clone(), auto: false } }
+
+fn auto_run(id: i64, at: i64) -> Taken { Taken { id, at, date: "", auto: true } }
 
 test "reads ages and dates, and refuses junk" {
     assert parse_since("7d")? == .Ago(7 * D)
@@ -21,6 +23,19 @@ test "compares with the newest snapshot that is old enough" {
     assert pick_base(all, .On("2026-12-15"), now) == .Some(2)
     assert pick_base(all, .Ago(90 * D), now) == .Some(1)
     assert pick_base([], .LastTime, now) == .None
+}
+
+test "plain runs compare with the last run someone looked at" {
+    let all: Vec<Taken> = [taken(1, 10 * D, ""), taken(2, 12 * D, ""), auto_run(3, 13 * D), auto_run(4, 14 * D)]
+    assert pick_base(all, .LastTime, 15 * D) == .Some(2)
+    assert pick_base(all, .Ago(D), 15 * D) == .Some(4)
+    let unseen: Vec<Taken> = [auto_run(3, 13 * D), auto_run(4, 14 * D)]
+    assert pick_base(unseen, .LastTime, 15 * D) == .Some(3)
+}
+
+test "thinning keeps the last run someone looked at" {
+    let all: Vec<Taken> = [auto_run(1, 100 * D), taken(2, 100 * D + 5, ""), auto_run(3, 100 * D + 9)]
+    assert stale(all, 110 * D) == [3]
 }
 
 test "old snapshots thin out to one a day, then one a week" {

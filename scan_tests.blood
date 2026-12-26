@@ -12,7 +12,7 @@ test "measures real folders" {
         std.sys.Fs.make_dir_all(t.join("deep/er"))?
         std.sys.Fs.write(t.join("deep/er/big"), Vec.filled(3_000_000, 7))?
         std.sys.Fs.write(t.join("small"), Vec.filled(10, 7))?
-        let s = scan(t.path())?
+        let s = scan(t.path(), 8)?
         assert s.files == 2 && s.dirs == 3 && s.unreadable == 0
         assert bytes_of(s, "deep/er/big") >= 3_000_000
         // Linux filesystems charge a few KB for each directory itself.
@@ -32,7 +32,7 @@ test "a hard link counts once and a symlink is not followed" {
         std.sys.Fs.write(t.join("a/one"), Vec.filled(3_000_000, 7))?
         std.sys.Fs.link_os(std.path.OsPath.from_str(t.join("a/one")), std.path.OsPath.from_str(t.join("b/two")))?
         std.sys.Fs.symlink(t.join("a"), t.join("again"))?
-        let s = scan(t.path())?
+        let s = scan(t.path(), 8)?
         assert s.files == 3 && s.dirs == 3 && s.unreadable == 0
         assert bytes_of(s, "a/one") >= 3_000_000
         assert bytes_of(s, "b/two") == 0
@@ -42,6 +42,6 @@ test "a hard link counts once and a symlink is not followed" {
 
 test "a missing folder fails" {
     provide { std.sys.Host, std.os.Libc, walk.DarwinBulkSys, std.tasks.PoolTasks } {
-        assert (try scan("/no/such/folder")).is_err()
+        assert (try scan("/no/such/folder", 8)).is_err()
     }
 }

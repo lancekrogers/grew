@@ -17,7 +17,7 @@ pub fn show_count(n: u64, one: str) -> str {
 priv fn line(amount: str, path: str, note: str) -> str { "${pad_left(amount, 11)}  $path$note\n" }
 
 /// The first run has nothing to compare with, so it shows what is big.
-pub fn first_report(root: str, home: str, s: Scan) -> str {
+pub fn first_report(root: str, home: str, s: Scan, daily: bool) -> str {
     let out = "${show_path(root, "", home)} is using ${show_size(s.total)} in ${show_count(s.files, "file")}.\n"
     let top: Vec<(u64, str)> = []
     for e in s.entries {
@@ -30,6 +30,7 @@ pub fn first_report(root: str, home: str, s: Scan) -> str {
         out.push(line(show_size(top[i].0), show_path(root, top[i].1, home), ""))
     }
     out.push("\nSaved. Run the same command again later to see what changed.\n")
+    if !daily { out.push("To have it measure once a day by itself, run: grew --daily on\n") }
     out
 }
 
