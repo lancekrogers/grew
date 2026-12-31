@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/lancekrogers/grew.svg)](https://bloodpkg.org/pkg/lancekrogers/grew/)
+
 <p align="center">
   <img src="docs/assets/grew-logo.svg" width="360" alt="grew">
 </p>
